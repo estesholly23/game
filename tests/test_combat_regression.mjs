@@ -279,7 +279,50 @@ try {
     assert.equal(resMulti.enemyStatus.vulnerableTurns, 0, 'Should not apply vulnerable after multi-hit defeat')
   }
 
-  console.log('ALL FRONTEND COMBAT REGRESSION TESTS PASSED (Bug 01 / 03 / 05)')
+  // === 回归 06：灼烧先致死时不执行敌人意图、不误报死因 ===
+  {
+    const f3Charge =
+      ENEMY_FLOORS[2].pattern.find((p) => p.label.includes('18')) ?? ENEMY_FLOORS[2].pattern[2]
+    assert.ok(f3Charge && f3Charge.label.includes('18'), 'F3 should have an 18-damage charge intent')
+
+    const burnFatalOut = resolveEnemyTurn({
+      intent: f3Charge,
+      enemyHp: 50,
+      enemyShield: 0,
+      enemyStatus: emptyStatus(),
+      adaptations: [],
+      playerHp: 2,
+      playerShield: 0,
+      playerStatus: { ...emptyStatus(), burn: 2, burnTurns: 1 },
+    })
+    assert.equal(burnFatalOut.playerHp, 0)
+    assert.equal(burnFatalOut.enemyActed, false, 'Enemy must not act when player dies to burn first')
+    assert.equal(burnFatalOut.playerDefeatSource, 'burn', 'Defeat source must be burn')
+    assert.ok(
+      burnFatalOut.popups.some((p) => p.target === 'player' && p.text.includes('🔥-2')),
+      'Should emit burn damage popup',
+    )
+    assert.ok(
+      burnFatalOut.popups.every((p) => !p.text.includes('-18')),
+      'Should not emit enemy charge damage popup',
+    )
+
+    const intentFatalOut = resolveEnemyTurn({
+      intent: f3Charge,
+      enemyHp: 50,
+      enemyShield: 0,
+      enemyStatus: emptyStatus(),
+      adaptations: [],
+      playerHp: 10,
+      playerShield: 0,
+      playerStatus: emptyStatus(),
+    })
+    assert.equal(intentFatalOut.playerHp, 0)
+    assert.equal(intentFatalOut.enemyActed, true, 'Enemy should act when player survives burn step')
+    assert.equal(intentFatalOut.playerDefeatSource, 'enemy_intent', 'Defeat source must be enemy_intent')
+  }
+
+  console.log('ALL FRONTEND COMBAT REGRESSION TESTS PASSED (Bug 01 / 03 / 05 / 06)')
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true })
 }

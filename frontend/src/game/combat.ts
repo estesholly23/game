@@ -415,6 +415,8 @@ export interface TurnEndOutcome {
   playerHp: number
   playerShield: number
   playerStatus: CombatEntityStatus
+  enemyActed: boolean
+  playerDefeatSource: 'burn' | 'enemy_intent' | null
   popups: { target: 'enemy' | 'player'; text: string; color: string }[]
 }
 
@@ -434,6 +436,8 @@ export function resolveEnemyTurn(params: {
   let playerHp = params.playerHp
   let playerShield = params.playerShield
   const playerStatus = { ...params.playerStatus }
+  let enemyActed = false
+  let playerDefeatSource: 'burn' | 'enemy_intent' | null = null
   const popups: { target: 'enemy' | 'player'; text: string; color: string }[] = []
 
   // 1. 结算敌方身上的延迟爆破 / 灼烧 / 剧毒
@@ -477,6 +481,7 @@ export function resolveEnemyTurn(params: {
     playerStatus.burnTurns -= 1
     popups.push({ target: 'player', text: `🔥-${playerStatus.burn}`, color: '#fb923c' })
     if (playerStatus.burnTurns === 0) playerStatus.burn = 0
+    if (playerHp <= 0) playerDefeatSource = 'burn'
   }
   if (playerStatus.weakenTurns > 0) playerStatus.weakenTurns -= 1
 
@@ -486,6 +491,7 @@ export function resolveEnemyTurn(params: {
       enemyStatus.stunned = false
       popups.push({ target: 'enemy', text: `⚡眩晕跳过`, color: '#fde047' })
     } else {
+      enemyActed = true
       const shieldBreak =
         params.adaptations.find((a) => a.stat_type === 'shield_break')?.value ?? 0
 
@@ -540,6 +546,7 @@ export function resolveEnemyTurn(params: {
           playerShield -= absorbed
           const totalHpLoss = normalPart - absorbed + directPierce
           playerHp = Math.max(0, playerHp - totalHpLoss)
+          if (playerHp <= 0 && !playerDefeatSource) playerDefeatSource = 'enemy_intent'
           popups.push({
             target: 'player',
             text: hits > 1 && totalHpLoss === perHit * hits ? `-${perHit}×${hits}` : `-${totalHpLoss}`,
@@ -563,6 +570,8 @@ export function resolveEnemyTurn(params: {
     playerHp,
     playerShield,
     playerStatus,
+    enemyActed,
+    playerDefeatSource,
     popups,
   }
 }

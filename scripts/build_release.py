@@ -50,6 +50,7 @@ README_TEXT = f"""============================================================
 - 游戏核心玩法、114 组炼金配方、像素角色/Boss 精灵与 WebAudio 复古音效/BGM 均为原创开发。
 - 部分像素粒子特效基于 MIT 开源项目 patch-gg/pixelfx 进行二次调色与编排。
 - 四层正交动态像素特效（含 5 套刀剑绝技）与 3 层程序化 DSP 物理打击音效引擎基于 MIT 开源项目 AlanUncommon/anormal-vfx-pix 整合开发。
+- 上述开源项目的完整 MIT 许可证文本见同级目录 THIRD_PARTY_LICENSES/。
 """
 
 LAN_BAT_TEXT = """@echo off
@@ -147,6 +148,18 @@ def build_exe() -> None:
     guide_file = ROOT_DIR / "新手指导说明书.md"
     if guide_file.is_file():
         shutil.copy2(guide_file, RELEASE_DIR / "新手指导说明书.md")
+
+    licenses_dir = RELEASE_DIR / "THIRD_PARTY_LICENSES"
+    licenses_dir.mkdir(parents=True, exist_ok=True)
+    anormal_license = ROOT_DIR / "frontend" / "src" / "vfx" / "anormal" / "LICENSE"
+    if not anormal_license.is_file():
+        raise FileNotFoundError(f"缺少 anormal-vfx-pix 许可证文件: {anormal_license}")
+    shutil.copy2(anormal_license, licenses_dir / "anormal-vfx-pix-LICENSE.txt")
+
+    pixelfx_license = ROOT_DIR / "frontend" / "node_modules" / "pixelfx" / "LICENSE"
+    if not pixelfx_license.is_file():
+        raise FileNotFoundError(f"缺少 pixelfx 许可证文件: {pixelfx_license}")
+    shutil.copy2(pixelfx_license, licenses_dir / "pixelfx-LICENSE.txt")
 
 
 def create_zip() -> None:

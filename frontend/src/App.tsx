@@ -447,7 +447,6 @@ export default function App() {
   }) => {
     setBusy(true)
     const intent = enemy.pattern[turnIndex % enemy.pattern.length]
-    const wasStunned = snap.enemyStatus.stunned
     const out = resolveEnemyTurn({
       intent,
       enemyHp: snap.enemyHp,
@@ -474,12 +473,16 @@ export default function App() {
       setTimeout(() => {
         setBusy(false)
         if (out.playerHp <= 0) {
+          const defeatDetail =
+            out.playerDefeatSource === 'burn'
+              ? '持续灼烧结算'
+              : `${enemy.name}「${intent.label}」`
           setRecapText(
             buildBattleRecap(
               'defeat',
               snap.profile,
               snap.adaptations,
-              `${enemy.name}「${intent.label}」`,
+              defeatDetail,
             ),
           )
           setGameResult('defeat')
@@ -498,7 +501,7 @@ export default function App() {
       }, 360)
     }
 
-    if (out.enemyHp > 0 && !wasStunned) {
+    if (out.enemyActed) {
       sfx.playEnemyCast()
       let impactSettled = false
       const settleImpact = (meta?: { usedDspAudio?: boolean }) => {
@@ -525,6 +528,9 @@ export default function App() {
     } else {
       for (const pop of playerPopups) {
         canvasRef.current?.pushPopup('player', pop.text, pop.color)
+      }
+      if (playerPopups.some((p) => p.text.includes('-'))) {
+        sfx.playHurt()
       }
       setPlayerHp(out.playerHp)
       setPlayerShield(out.playerShield)
