@@ -37,6 +37,7 @@ interface AlchemyWorkbenchProps {
   forgeFlashKey?: number
   getOverwriteTarget?: (card: SynthesizedCard) => SynthesizedCard | null
   onOverwriteCodex?: (card: SynthesizedCard) => void
+  guideHighlight?: 'tokens' | 'forge' | 'cards' | 'endTurn' | null
 }
 
 const FORGE_STAGES = ['词元聚能中...', '推演法则与特效...', 'AI 数值平衡定型...']
@@ -163,7 +164,11 @@ export function AlchemyWorkbench(props: AlchemyWorkbenchProps) {
       )}
 
       {/* 左：词元手牌池（5张大号竖版符石卡铺满） + 手动刷新 / 词库概率 / 灵感造词 */}
-      <div className="md:col-span-5 pixel-panel backdrop-blur-md bg-[#0d1424]/92 shadow-[0_-8px_24px_rgba(0,0,0,0.55)] rounded-lg p-2.5 flex flex-col gap-2 min-h-0 overflow-hidden">
+      <div
+        className={`md:col-span-5 pixel-panel backdrop-blur-md bg-[#0d1424]/92 shadow-[0_-8px_24px_rgba(0,0,0,0.55)] rounded-lg p-2.5 flex flex-col gap-2 min-h-0 overflow-hidden transition-all ${
+          props.guideHighlight === 'tokens' ? 'ring-1 ring-amber-400/80 border-amber-400/70' : ''
+        }`}
+      >
         <div className="flex items-center justify-between gap-1.5 shrink-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-xs font-mono font-semibold text-slate-200 tracking-wide whitespace-nowrap">
@@ -277,7 +282,9 @@ export function AlchemyWorkbench(props: AlchemyWorkbenchProps) {
         className={`relative md:col-span-3 pixel-panel backdrop-blur-md bg-[#0d1424]/92 shadow-[0_-8px_24px_rgba(0,0,0,0.55)] rounded-lg p-2.5 flex flex-col justify-between gap-2 min-h-0 overflow-hidden transition-colors ${
           props.synthesizing
             ? 'border-amber-400/80 shadow-[0_0_24px_rgba(245,158,11,0.28)]'
-            : ''
+            : props.guideHighlight === 'forge'
+              ? 'ring-1 ring-amber-400/80 border-amber-400/70'
+              : ''
         }`}
       >
         {/* 成卡瞬间金色爆闪层 */}
@@ -441,7 +448,11 @@ export function AlchemyWorkbench(props: AlchemyWorkbenchProps) {
       </div>
 
       {/* 右：已炼成技能卡 & 结束回合 */}
-      <div className="md:col-span-4 pixel-panel backdrop-blur-md bg-[#0d1424]/92 shadow-[0_-8px_24px_rgba(0,0,0,0.55)] rounded-lg p-2.5 flex flex-col gap-2 min-h-0 overflow-hidden">
+      <div
+        className={`md:col-span-4 pixel-panel backdrop-blur-md bg-[#0d1424]/92 shadow-[0_-8px_24px_rgba(0,0,0,0.55)] rounded-lg p-2.5 flex flex-col gap-2 min-h-0 overflow-hidden transition-all ${
+          props.guideHighlight === 'cards' ? 'ring-1 ring-amber-400/80 border-amber-400/70' : ''
+        }`}
+      >
         <div className="flex items-center justify-between shrink-0">
           <span className="text-xs font-mono font-semibold text-slate-200">
             可用技能 ({props.cards.length})
@@ -451,7 +462,11 @@ export function AlchemyWorkbench(props: AlchemyWorkbenchProps) {
             disabled={props.busy}
             onClick={props.onEndTurn}
             aria-label="结束回合"
-            className="relative z-10 px-3 py-1 rounded text-xs font-mono font-bold bg-rose-600/90 hover:bg-rose-500 text-white disabled:opacity-40 transition cursor-pointer shrink-0"
+            className={`relative z-10 px-3 py-1 rounded text-xs font-mono font-bold bg-rose-600/90 hover:bg-rose-500 text-white disabled:opacity-40 transition cursor-pointer shrink-0 ${
+              props.guideHighlight === 'endTurn'
+                ? 'ring-2 ring-amber-300 shadow-[0_0_12px_rgba(251,191,36,0.45)]'
+                : ''
+            }`}
           >
             结束回合 ⏭
           </button>

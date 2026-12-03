@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { BookOpen, Cpu, Music, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react'
+import { BookOpen, Cpu, HelpCircle, Music, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react'
 import {
   deleteCodexCardApi,
   fetchAdaptations,
@@ -13,6 +13,8 @@ import {
 import { AiInsightDrawer } from './components/AiInsightDrawer'
 import { AlchemyWorkbench, type SlotToken } from './components/AlchemyWorkbench'
 import { BattleCanvas, type BattleCanvasHandle, type StageBannerInfo } from './components/BattleCanvas'
+import { GuideBanner, type GuideStep } from './components/GuideBanner'
+import { GuideModal } from './components/GuideModal'
 import { RewardModal } from './components/RewardModal'
 import { SettingsModal } from './components/SettingsModal'
 import { SkillCodexPanel } from './components/SkillCodexPanel'
@@ -32,6 +34,25 @@ const MAX_AP = 3
 const MAX_HP = 56
 const MAX_SYNTHS_PER_TURN = 3
 const CODEX_STORAGE_KEY = 'token_alchemist_codex_v1'
+const GUIDE_DONE_KEY = 'token_alchemist_guide_v1_done'
+const F2_TIP_DONE_KEY = 'token_alchemist_f2_tip_v1_done'
+
+function readStorageFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+
+function writeStorageFlag(key: string, val: boolean): void {
+  try {
+    if (val) localStorage.setItem(key, '1')
+    else localStorage.removeItem(key)
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function codexSlotKey(card: SynthesizedCard): string {
   // 与后端 codex_store.py 保持完全一致：(无序词元配方, 来源引擎, ap_cost)
@@ -158,6 +179,13 @@ export default function App() {
   const [codex, setCodex] = useState<SynthesizedCard[]>(() => loadCodex())
   const [hasNewCodex, setHasNewCodex] = useState(false)
   const [llmCfg, setLlmCfg] = useState<LlmConfig>(() => loadLlmConfig())
+  const [guideOpen, setGuideOpen] = useState(false)
+  const [guideActive, setGuideActive] = useState(() => !readStorageFlag(GUIDE_DONE_KEY))
+  const [guideHasForged, setGuideHasForged] = useState(false)
+  const [guideHasPlayed, setGuideHasPlayed] = useState(false)
+  const [guideDoneToast, setGuideDoneToast] = useState(false)
+  const [f2TipDismissed, setF2TipDismissed] = useState(() => readStorageFlag(F2_TIP_DONE_KEY))
+  const guideToastTimerRef = useRef<number | null>(null)
   const [llmWarning, setLlmWarning] = useState<string | null>(null)
   const [muted, setMuted] = useState(() => sfx.isMuted())
   const [bgmEnabled, setBgmEnabled] = useState(() => sfx.isBgmEnabled())
@@ -262,8 +290,50 @@ export default function App() {
     return () => {
       window.removeEventListener('pointerdown', unlockAudio)
       window.removeEventListener('keydown', unlockAudio)
+      if (guideToastTimerRef.current !== null) {
+        window.clearTimeout(guideToastTimerRef.current)
+      }
     }
   }, [])
+
+  const completeGuide = () => {
+    setGuideActive(false)
+    writeStorageFlag(GUIDE_DONE_KEY, true)
+    setGuideDoneToast(true)
+    if (guideToastTimerRef.current !== null) {
+      window.clearTimeout(guideToastTimerRef.current)
+    }
+    guideToastTimerRef.current = window.setTimeout(() => {
+      setGuideDoneToast(false)
+      guideToastTimerRef.current = null
+    }, 2600)
+  }
+
+  const handleSkipGuide = () => {
+    setGuideActive(false)
+    setGuideDoneToast(false)
+    writeStorageFlag(GUIDE_DONE_KEY, true)
+  }
+
+  const handleDismissFloor2Tip = () => {
+    setF2TipDismissed(true)
+    writeStorageFlag(F2_TIP_DONE_KEY, true)
+  }
+
+  const handleReplayGuide = () => {
+    writeStorageFlag(GUIDE_DONE_KEY, false)
+    writeStorageFlag(F2_TIP_DONE_KEY, false)
+    if (guideToastTimerRef.current !== null) {
+      window.clearTimeout(guideToastTimerRef.current)
+      guideToastTimerRef.current = null
+    }
+    setGuideActive(true)
+    setGuideHasForged(false)
+    setGuideHasPlayed(false)
+    setGuideDoneToast(false)
+    setF2TipDismissed(false)
+    setGuideOpen(false)
+  }
 
   const resetRun = () => {
     const starter = allTokens.slice(0, 7)
@@ -278,6 +348,10 @@ export default function App() {
     setEnemyShield(0)
     setEnemyStatus(emptyStatus)
     setAdaptations([])
+    if (guideActive) {
+      setGuideHasForged(false)
+      setGuideHasPlayed(false)
+    }
     setProfile(createInitialProfile())
     setDeckTokens(starter)
     setHandTokens(drawOpeningHand(starter))
@@ -358,6 +432,7 @@ export default function App() {
         setProfile((p) => ({ ...p, custom_synths: p.custom_synths + 1 }))
       }
       setCards((prev) => [card, ...prev])
+      if (guideActive) setGuideHasForged(true)
       setSynthsLeft((n) => Math.max(0, n - 1))
       setJustForgedCardId(card.id)
       setForgeFlashKey((k) => k + 1)
@@ -565,6 +640,7 @@ export default function App() {
     sfx.playCast()
     // 立即扣除行动点、移出手牌并短暂锁定防重复点击，血条与数字在命中帧同步落定
     setBusy(true)
+    if (guideActive) setGuideHasPlayed(true)
     setPlayerAp(out.playerAp)
     setProfile(out.updatedProfile)
     setCards((prev) => prev.filter((c) => c.id !== card.id))
@@ -579,6 +655,7 @@ export default function App() {
 
       if (out.playerHp <= 0) {
         setBusy(false)
+        if (guideActive) completeGuide()
         setRecapText(
           buildBattleRecap(
             'defeat',
@@ -592,12 +669,14 @@ export default function App() {
       }
       if (out.enemyHp <= 0) {
         setBusy(false)
+        if (guideActive) completeGuide()
         triggerFloorCleared(out.updatedProfile, `「${card.name}」`)
         return
       }
 
       // 玩家行动点耗尽时，无需再手动点结束回合，短暂演出后自动轮到敌方自行出招
       if (out.playerAp <= 0) {
+        if (guideActive) completeGuide()
         setStatusMsg('行动结束 · 敌方即将出招')
         window.setTimeout(() => {
           executeEnemyTurn({
@@ -680,6 +759,7 @@ export default function App() {
 
   const handleEndTurn = () => {
     if (busy || gameResult !== 'playing') return
+    if (guideActive && guideHasPlayed) completeGuide()
     setStatusMsg('敌方回合 · 正在出招')
     executeEnemyTurn({
       enemyHp,
@@ -807,6 +887,41 @@ export default function App() {
   const isLlmActive = Boolean(llmCfg.base_url.trim() && llmCfg.api_key.trim())
   const currentIntent = enemy.pattern[turnIndex % enemy.pattern.length]
 
+  const guideStep: GuideStep = guideDoneToast
+    ? 'done_toast'
+    : !guideActive || gameResult !== 'playing' || rewardState.open
+      ? null
+      : !guideHasForged
+        ? slotA && slotB
+          ? 2
+          : 1
+        : !guideHasPlayed
+          ? cards.length > 0
+            ? 3
+            : slotA && slotB
+              ? 2
+              : 1
+          : 4
+
+  const guideHighlight =
+    guideStep === 1
+      ? 'tokens'
+      : guideStep === 2
+        ? 'forge'
+        : guideStep === 3
+          ? 'cards'
+          : guideStep === 4
+            ? 'endTurn'
+            : null
+
+  const showFloor2Tip =
+    guideStep === null &&
+    floor >= 2 &&
+    adaptations.length > 0 &&
+    !f2TipDismissed &&
+    gameResult === 'playing' &&
+    !rewardState.open
+
   return (
     <div className="min-h-screen md:h-screen w-screen md:overflow-hidden bg-[#0b101d] text-slate-100 flex flex-col p-2 gap-2">
       {/* 紧凑顶栏 */}
@@ -895,6 +1010,19 @@ export default function App() {
           </button>
           <button
             type="button"
+            data-guide-btn="true"
+            onClick={() => {
+              setGuideOpen(true)
+              setCodexOpen(false)
+              setInsightOpen(false)
+            }}
+            className="px-2.5 py-1 rounded text-xs font-mono border border-amber-500/45 bg-slate-800/80 text-amber-200 hover:border-amber-400 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+            指南
+          </button>
+          <button
+            type="button"
             onClick={() => setSettingsOpen(true)}
             className="px-2.5 py-1 rounded text-xs font-mono border border-slate-700 bg-slate-800/80 text-slate-200 hover:border-amber-400 flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
           >
@@ -948,6 +1076,14 @@ export default function App() {
           onQuickFill={handleQuickFillRecipe}
           onDeleteCard={handleDeleteCodexCard}
         />
+        <GuideBanner
+          step={guideStep}
+          playerAp={playerAp}
+          onSkipGuide={handleSkipGuide}
+          showFloor2Tip={showFloor2Tip}
+          onDismissFloor2Tip={handleDismissFloor2Tip}
+          onOpenGuideModal={() => setGuideOpen(true)}
+        />
       </main>
 
       {/* 底部炼金工作台（向上抬高覆盖城台石阶下半部） */}
@@ -979,6 +1115,7 @@ export default function App() {
           forgeFlashKey={forgeFlashKey}
           getOverwriteTarget={getOverwriteTarget}
           onOverwriteCodex={handleOverwriteCodex}
+          guideHighlight={guideHighlight}
         />
       </footer>
 
@@ -997,6 +1134,12 @@ export default function App() {
           setLlmCfg(c)
           setLlmWarning(null)
         }}
+      />
+
+      <GuideModal
+        open={guideOpen}
+        onClose={() => setGuideOpen(false)}
+        onReplayGuide={handleReplayGuide}
       />
 
       <RewardModal
