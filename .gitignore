@@ -1,0 +1,14 @@
+node_modules/
+__pycache__/
+*.pyc
+dist/
+build/
+build_pyinstaller/
+.env
+.env.*
+data/
+submission/TokenAlchemist_Win/
+submission/*.zip
+HANDOFF_CODEX.md
+*.tsbuildinfo
+*.log
