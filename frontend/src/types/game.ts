@@ -99,11 +99,18 @@ export interface RecommendResponse {
   candidates: TokenItem[]
   recommended_id: string
   reason: string
+  recipe_hints?: Record<string, string>
 }
 
 export interface EnemyIntent {
   kind: 'attack' | 'heavy' | 'defend' | 'debuff'
   value: number
+  damage: number
+  hits?: number
+  shield?: number
+  debuff?: 'burn' | 'weaken'
+  debuffValue?: number
+  debuffTurns?: number
   label: string
 }
 

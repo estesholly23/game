@@ -230,10 +230,10 @@ def compute_enemy_adaptation(profile: PlayerProfile, floor: int) -> tuple[str, l
             adaptations.append(
                 EnemyAdaptation(
                     id="adapt_ctrl",
-                    label=f"针对频繁控场，眩晕与减益抗性提升 {pct}%",
+                    label=f"针对频繁控场，有 {pct}% 概率免疫眩晕",
                     stat_type="control_resist",
                     value=bonus,
-                    badge=f"⚡抗控 +{pct}%",
+                    badge=f"⚡免晕 +{pct}%",
                 )
             )
         elif style == "sustain":

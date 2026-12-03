@@ -164,6 +164,7 @@ export function resolveCardPlay(params: {
   playerAp: number
   playerStatus: CombatEntityStatus
   profile: PlayerProfile
+  random?: () => number
 }): CardPlayOutcome {
   let enemyHp = params.enemyHp
   let enemyShield = params.enemyShield
@@ -174,6 +175,7 @@ export function resolveCardPlay(params: {
   const playerStatus = { ...params.playerStatus }
   const popups: { target: 'enemy' | 'player'; text: string; color: string }[] = []
   const hitSteps: MultiHitStep[] = []
+  const rng = params.random ?? Math.random
 
   const burstResist =
     params.adaptations.find((a) => a.stat_type === 'burst_resist')?.value ?? 0
@@ -186,6 +188,18 @@ export function resolveCardPlay(params: {
   let totalDamageDealt = 0
   let healDone = 0
   let shieldGained = 0
+  let enemyDefeated = enemyHp <= 0
+  let defeatPopupPushed = false
+
+  const markDefeatIfNeeded = () => {
+    if (enemyHp <= 0 && !enemyDefeated) {
+      enemyDefeated = true
+      if (!defeatPopupPushed) {
+        defeatPopupPushed = true
+        popups.push({ target: 'enemy', text: `💥击倒!`, color: '#fde047' })
+      }
+    }
+  }
 
   const applyDamageToEnemy = (rawDmg: number, isDirect: boolean): number => {
     let dmg = rawDmg
@@ -202,22 +216,38 @@ export function resolveCardPlay(params: {
   }
 
   for (const eff of params.card.effects) {
+    // 敌人已被本卡前面的效果击倒时，跳过所有剩余对敌方生效的伤害/异常/减益，保留自身增益
+    if (enemyDefeated && eff.target !== 'self') {
+      continue
+    }
     switch (eff.type) {
       case 'damage': {
         const dealt = applyDamageToEnemy(eff.value, true)
         popups.push({ target: 'enemy', text: `-${dealt}`, color: '#fef08a' })
+        markDefeatIfNeeded()
         break
       }
       case 'multi_hit': {
         for (let i = 0; i < eff.hits; i++) {
+          if (enemyDefeated) break
           const dealt = applyDamageToEnemy(eff.value, true)
+          const killedNow = enemyHp <= 0
           hitSteps.push({
             damage: dealt,
             enemyHpAfter: enemyHp,
             enemyShieldAfter: enemyShield,
             color: '#fde047',
-            label: i === eff.hits - 1 ? `-${dealt} (${eff.hits}连)` : `-${dealt}`,
+            label: killedNow
+              ? `-${dealt} 击倒!`
+              : i === eff.hits - 1
+                ? `-${dealt} (${eff.hits}连)`
+                : `-${dealt}`,
           })
+          if (killedNow) {
+            enemyDefeated = true
+            defeatPopupPushed = true
+            break
+          }
         }
         break
       }
@@ -228,6 +258,7 @@ export function resolveCardPlay(params: {
         healDone += heal
         popups.push({ target: 'enemy', text: `-${dealt}`, color: '#e879f9' })
         popups.push({ target: 'player', text: `+${heal} HP`, color: '#4ade80' })
+        markDefeatIfNeeded()
         break
       }
       case 'shield': {
@@ -274,8 +305,9 @@ export function resolveCardPlay(params: {
         break
       }
       case 'stun': {
-        if (ctrlResist >= 0.35 && Math.random() < ctrlResist) {
-          popups.push({ target: 'enemy', text: `抗控免疫`, color: '#94a3b8' })
+        // 严格按抗控概率免疫眩晕（无隐藏阈值），易伤/虚弱保持稳定触发
+        if (ctrlResist > 0 && rng() < ctrlResist) {
+          popups.push({ target: 'enemy', text: `免晕抵抗`, color: '#94a3b8' })
         } else {
           enemyStatus.stunned = true
           popups.push({ target: 'enemy', text: `⚡眩晕!`, color: '#fde047' })
@@ -315,6 +347,7 @@ export function resolveCardPlay(params: {
         const intentBonus = Math.max(4, Math.round((params.enemyIntentValue ?? 10) * 0.75))
         const dealt = applyDamageToEnemy(eff.value + intentBonus, true)
         popups.push({ target: 'enemy', text: `👁洞察 -${dealt}`, color: '#f43f5e' })
+        markDefeatIfNeeded()
         break
       }
       case 'execute': {
@@ -323,6 +356,7 @@ export function resolveCardPlay(params: {
         const scaled = Math.round(eff.value * (1 + missingRatio * 0.85))
         const dealt = applyDamageToEnemy(scaled, true)
         popups.push({ target: 'enemy', text: `💀斩杀 -${dealt}`, color: '#fde047' })
+        markDefeatIfNeeded()
         break
       }
     }
@@ -437,8 +471,17 @@ export function resolveEnemyTurn(params: {
     popups.push({ target: 'enemy', text: `☠-${dmg}`, color: '#a3e635' })
   }
 
-  // 2. 若敌人未死亡且未被眩晕，执行本回合意图
-  if (enemyHp > 0) {
+  // 2. 先结算玩家本回合已有的异常与减益递减，避免敌方刚挂上的新减益当回合被立刻多扣 1 回合
+  if (playerStatus.burnTurns > 0 && playerStatus.burn > 0 && playerHp > 0) {
+    playerHp = Math.max(0, playerHp - playerStatus.burn)
+    playerStatus.burnTurns -= 1
+    popups.push({ target: 'player', text: `🔥-${playerStatus.burn}`, color: '#fb923c' })
+    if (playerStatus.burnTurns === 0) playerStatus.burn = 0
+  }
+  if (playerStatus.weakenTurns > 0) playerStatus.weakenTurns -= 1
+
+  // 3. 若敌人未死亡且未被眩晕，严格按结构化意图执行本回合动作（预告与结算 100% 一致）
+  if (enemyHp > 0 && playerHp > 0) {
     if (enemyStatus.stunned) {
       enemyStatus.stunned = false
       popups.push({ target: 'enemy', text: `⚡眩晕跳过`, color: '#fde047' })
@@ -446,51 +489,69 @@ export function resolveEnemyTurn(params: {
       const shieldBreak =
         params.adaptations.find((a) => a.stat_type === 'shield_break')?.value ?? 0
 
-      let incoming = params.intent.value
-      if (enemyStatus.weakenTurns > 0) incoming = Math.round(incoming * 0.72)
+      // 优先读取结构化字段，兼容未传 damage/shield 的旧格式意图
+      const intentShield =
+        params.intent.shield ?? (params.intent.kind === 'defend' ? params.intent.value : 0)
+      const basePerHit =
+        typeof params.intent.damage === 'number'
+          ? params.intent.damage
+          : params.intent.kind === 'defend'
+            ? Math.max(4, Math.round(params.intent.value * 0.6))
+            : params.intent.value
+      const hits = Math.max(1, params.intent.hits ?? 1)
 
-      if (params.intent.kind === 'defend') {
-        enemyShield += params.intent.value
-        popups.push({ target: 'enemy', text: `+${params.intent.value} 🛡`, color: '#38bdf8' })
-        incoming = Math.max(4, Math.round(params.intent.value * 0.6))
-      } else if (params.intent.kind === 'debuff') {
-        playerStatus.burn += 2
-        playerStatus.burnTurns = Math.max(playerStatus.burnTurns, 2)
-        popups.push({ target: 'player', text: `🔥受灼烧`, color: '#fb923c' })
+      if (intentShield > 0) {
+        enemyShield += intentShield
+        popups.push({ target: 'enemy', text: `+${intentShield} 🛡`, color: '#38bdf8' })
       }
 
-      if (incoming > 0) {
-        if (playerStatus.reflectPct > 0) {
-          const bounced = Math.max(2, Math.round((incoming * playerStatus.reflectPct) / 100))
+      if (params.intent.kind === 'debuff') {
+        const debuffType = params.intent.debuff ?? 'burn'
+        if (debuffType === 'weaken') {
+          const turns = params.intent.debuffTurns ?? 2
+          playerStatus.weakenTurns += turns
+          popups.push({ target: 'player', text: `🥀受虚弱(${turns}T)`, color: '#a78bfa' })
+        } else {
+          const burnVal = params.intent.debuffValue ?? 2
+          const burnTurns = params.intent.debuffTurns ?? 2
+          playerStatus.burn += burnVal
+          playerStatus.burnTurns = Math.max(playerStatus.burnTurns, burnTurns)
+          popups.push({ target: 'player', text: `🔥受灼烧(${burnVal}/${burnTurns}T)`, color: '#fb923c' })
+        }
+      }
+
+      if (basePerHit > 0) {
+        const perHit =
+          enemyStatus.weakenTurns > 0 ? Math.round(basePerHit * 0.72) : basePerHit
+        let totalIncoming = perHit * hits
+
+        if (playerStatus.reflectPct > 0 && totalIncoming > 0) {
+          const bounced = Math.max(2, Math.round((totalIncoming * playerStatus.reflectPct) / 100))
           enemyHp = Math.max(0, enemyHp - bounced)
           popups.push({ target: 'enemy', text: `🪞反制 -${bounced}`, color: '#e879f9' })
-          incoming = Math.max(0, incoming - bounced)
+          totalIncoming = Math.max(0, totalIncoming - bounced)
           playerStatus.reflectPct = 0
         }
-        if (incoming > 0) {
-          const directPierce = shieldBreak > 0 ? Math.round(incoming * shieldBreak) : 0
-          const normalPart = incoming - directPierce
+
+        if (totalIncoming > 0) {
+          const directPierce = shieldBreak > 0 ? Math.round(totalIncoming * shieldBreak) : 0
+          const normalPart = totalIncoming - directPierce
           const absorbed = Math.min(playerShield, normalPart)
           playerShield -= absorbed
           const totalHpLoss = normalPart - absorbed + directPierce
           playerHp = Math.max(0, playerHp - totalHpLoss)
-          popups.push({ target: 'player', text: `-${totalHpLoss}`, color: '#f43f5e' })
+          popups.push({
+            target: 'player',
+            text: hits > 1 && totalHpLoss === perHit * hits ? `-${perHit}×${hits}` : `-${totalHpLoss}`,
+            color: '#f43f5e',
+          })
         }
       }
     }
   }
 
-  // 3. 玩家身上的异常与减益递减
-  if (playerStatus.burnTurns > 0 && playerStatus.burn > 0 && playerHp > 0) {
-    playerHp = Math.max(0, playerHp - playerStatus.burn)
-    playerStatus.burnTurns -= 1
-    popups.push({ target: 'player', text: `🔥-${playerStatus.burn}`, color: '#fb923c' })
-    if (playerStatus.burnTurns === 0) playerStatus.burn = 0
-  }
-
   if (enemyStatus.vulnerableTurns > 0) enemyStatus.vulnerableTurns -= 1
   if (enemyStatus.weakenTurns > 0) enemyStatus.weakenTurns -= 1
-  if (playerStatus.weakenTurns > 0) playerStatus.weakenTurns -= 1
 
   // 玩家护盾每回合清零
   playerShield = 0

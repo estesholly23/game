@@ -8,9 +8,10 @@ import time
 import uuid
 import httpx
 
-from balance_engine import evaluate_and_balance
+from balance_engine import compute_enemy_adaptation, evaluate_and_balance
 from schemas import (
     AtomicEffect,
+    EnemyAdaptation,
     LlmConfig,
     SynthesizedCard,
     SynthesizeRequest,
@@ -940,6 +941,328 @@ PRESET_RECIPES: dict[frozenset[str], dict] = {
             {"type": "damage", "value": 9, "target": "enemy"},
         ],
     },
+    # --- 刀剑绝技主题精调配方（12 组） ---
+    frozenset({"风", "折射"}): {
+        "name": "裂空飞剑阵",
+        "flavor": "御风折射化出数道光剑，瞬息齐射贯穿敌阵。",
+        "vfx_id": "arcane/arcane-beam",
+        "palette": ["#042f2e", "#0d9488", "#2dd4bf", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 4, "hits": 3, "target": "enemy"},
+        ],
+    },
+    frozenset({"风", "棱镜"}): {
+        "name": "万刃流光斩",
+        "flavor": "疾风携七彩棱刃切裂护甲，留下破防裂痕。",
+        "vfx_id": "arcane/star-fall",
+        "palette": ["#1e1b4b", "#ec4899", "#34d399", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 5, "hits": 3, "target": "enemy"},
+            {"type": "vulnerable", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"雷", "棱镜"}): {
+        "name": "紫霄雷剑雨",
+        "flavor": "高压电弧经棱镜分束成漫天雷剑轰落。",
+        "vfx_id": "lightning/chain-lightning",
+        "palette": ["#1e1b4b", "#7c3aed", "#facc15", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 5, "hits": 3, "target": "enemy"},
+            {"type": "weaken", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"冰", "棱镜"}): {
+        "name": "霜晶剑阵",
+        "flavor": "棱面凝结极寒冰剑齐发，碎裂护甲并迟滞攻势。",
+        "vfx_id": "ice/ice-lance",
+        "palette": ["#082f49", "#0284c7", "#67e8f9", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 4, "hits": 3, "target": "enemy"},
+            {"type": "shield", "value": 7, "target": "self"},
+        ],
+    },
+    frozenset({"圣光", "风"}): {
+        "name": "圣辉居合斩",
+        "flavor": "乘风拔刀一瞬闪斩，圣芒随收刀迸发。",
+        "vfx_id": "arcane/arcane-beam",
+        "palette": ["#422006", "#d97706", "#fde047", "#ffffff"],
+        "effects": [
+            {"type": "damage", "value": 10, "target": "enemy"},
+            {"type": "cleanse", "value": 1, "target": "self"},
+        ],
+    },
+    frozenset({"圣光", "折射"}): {
+        "name": "裁决光剑",
+        "flavor": "圣光折射凝聚天罚光剑，重创残血敌手。",
+        "vfx_id": "arcane/arcane-beam",
+        "palette": ["#422006", "#f59e0b", "#fef08a", "#ffffff"],
+        "effects": [
+            {"type": "execute", "value": 14, "target": "enemy"},
+            {"type": "vulnerable", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"回响", "折射"}): {
+        "name": "幻影万剑",
+        "flavor": "每道剑影都在回响中分裂成双，连绵不绝。",
+        "vfx_id": "arcane/star-fall",
+        "palette": ["#0f172a", "#0ea5e9", "#60a5fa", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 4, "hits": 4, "target": "enemy"},
+        ],
+    },
+    frozenset({"回响", "棱镜"}): {
+        "name": "折光千刃",
+        "flavor": "多重回响驱动棱镜万刃齐鸣，连击后回充行动力。",
+        "vfx_id": "arcane/star-fall",
+        "palette": ["#1e1b4b", "#db2777", "#60a5fa", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 4, "hits": 3, "target": "enemy"},
+            {"type": "ap_gain", "value": 1, "target": "self"},
+        ],
+    },
+    frozenset({"磁极", "风"}): {
+        "name": "旋风磁剑轮",
+        "flavor": "磁场牵引高速飞剑环绕周身，形成斩切护盾。",
+        "vfx_id": "holy/divine-shield",
+        "palette": ["#0f172a", "#0284c7", "#34d399", "#ffffff"],
+        "effects": [
+            {"type": "shield", "value": 10, "target": "self"},
+            {"type": "reflect", "value": 65, "turns": 1, "target": "self"},
+        ],
+    },
+    frozenset({"磁极", "镜像"}): {
+        "name": "磁镜剑屏障",
+        "flavor": "磁极剑轮与镜面协同，将敌方重击全数弹回。",
+        "vfx_id": "holy/divine-shield",
+        "palette": ["#1e293b", "#ef4444", "#e2e8f0", "#ffffff"],
+        "effects": [
+            {"type": "shield", "value": 11, "target": "self"},
+            {"type": "reflect", "value": 85, "turns": 1, "target": "self"},
+        ],
+    },
+    frozenset({"圣光", "重力"}): {
+        "name": "天降圣裁剑",
+        "flavor": "百倍重力牵引圣光巨剑自天穹贯落，碾碎一切。",
+        "vfx_id": "explosions/big-explosion",
+        "palette": ["#422006", "#a855f7", "#fde047", "#ffffff"],
+        "effects": [
+            {"type": "damage", "value": 17, "target": "enemy"},
+            {"type": "shield", "value": 10, "target": "self"},
+        ],
+    },
+    frozenset({"火", "回响"}): {
+        "name": "炽焰双绝斩",
+        "flavor": "刀风回响引燃二次爆炎，双段连斩灼伤对手。",
+        "vfx_id": "fire/fire-tornado",
+        "palette": ["#450a0a", "#dc2626", "#fb923c", "#fef08a"],
+        "effects": [
+            {"type": "multi_hit", "value": 6, "hits": 2, "target": "enemy"},
+            {"type": "burn", "value": 4, "turns": 2, "target": "enemy"},
+        ],
+    },
+    # --- 异变 / 破局异常与续航精调配方（14 组） ---
+    frozenset({"生锈", "风"}): {
+        "name": "蚀风锈刃",
+        "flavor": "锈粉随疾风化作毒刃，轻巧叠毒并削弱攻势。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#1c1917", "#78350f", "#84cc16", "#fef08a"],
+        "effects": [
+            {"type": "poison", "value": 4, "turns": 3, "target": "enemy"},
+            {"type": "weaken", "value": 1, "turns": 1, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "时间"}): {
+        "name": "岁蚀腐朽斩",
+        "flavor": "将数年氧化浓缩于一刀，瞬间引爆深层剧毒。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#1c1917", "#92400e", "#a3e635", "#fde047"],
+        "effects": [
+            {"type": "poison", "value": 6, "turns": 3, "target": "enemy"},
+            {"type": "vulnerable", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "重力"}): {
+        "name": "重铁崩蚀",
+        "flavor": "千钧锈铁重劈压垮敌手防线并持续渗毒。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#1c1917", "#6b21a8", "#d97706", "#a3e635"],
+        "effects": [
+            {"type": "poison", "value": 7, "turns": 3, "target": "enemy"},
+            {"type": "weaken", "value": 1, "turns": 3, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "折射"}): {
+        "name": "毒针折射雨",
+        "flavor": "细碎锈蚀毒针经光路折射扩散，连段附毒。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#052e16", "#0e7490", "#a3e635", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 3, "hits": 3, "target": "enemy"},
+            {"type": "poison", "value": 5, "turns": 3, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "虚空"}): {
+        "name": "噬魂锈渊斩",
+        "flavor": "暗渊侵蚀生机化为己用，伤口不断腐烂。",
+        "vfx_id": "shadow/black-hole",
+        "palette": ["#09090b", "#581c87", "#84cc16", "#f5d0fe"],
+        "effects": [
+            {"type": "vampiric", "value": 9, "target": "enemy"},
+            {"type": "poison", "value": 6, "turns": 3, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "镜像"}): {
+        "name": "锈镜反蚀",
+        "flavor": "生锈镜面反射敌方重击并反灌剧毒。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#1c1917", "#64748b", "#84cc16", "#f8fafc"],
+        "effects": [
+            {"type": "reflect", "value": 70, "turns": 1, "target": "self"},
+            {"type": "poison", "value": 5, "turns": 3, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "甘露"}): {
+        "name": "腐生剧毒露",
+        "flavor": "以毒攻毒，在腐蚀对手的同时汲取生命回复。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#052e16", "#047857", "#a3e635", "#ecfdf5"],
+        "effects": [
+            {"type": "poison", "value": 6, "turns": 3, "target": "enemy"},
+            {"type": "heal", "value": 8, "target": "self"},
+        ],
+    },
+    frozenset({"生锈", "磁极"}): {
+        "name": "磁暴铁锈阵",
+        "flavor": "磁力撕裂生锈铁屑漫天飞舞，护身兼削弱。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#1c1917", "#b91c1c", "#d97706", "#a3e635"],
+        "effects": [
+            {"type": "poison", "value": 5, "turns": 3, "target": "enemy"},
+            {"type": "shield", "value": 9, "target": "self"},
+            {"type": "weaken", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "棱镜"}): {
+        "name": "蚀光碎刃",
+        "flavor": "棱镜聚焦的蚀毒刀光瞬间瓦解目标防御。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#1c1917", "#be185d", "#a3e635", "#ffffff"],
+        "effects": [
+            {"type": "poison", "value": 6, "turns": 3, "target": "enemy"},
+            {"type": "vulnerable", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"生锈", "回响"}): {
+        "name": "蚀骨连斩",
+        "flavor": "残响让蚀毒持续翻倍渗透，绝不留喘息之机。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#1c1917", "#1d4ed8", "#84cc16", "#fef08a"],
+        "effects": [
+            {"type": "poison", "value": 7, "turns": 3, "target": "enemy"},
+            {"type": "ap_gain", "value": 1, "target": "self"},
+        ],
+    },
+    frozenset({"生锈", "圣光"}): {
+        "name": "净蚀破甲刃",
+        "flavor": "净化自身异常后，以蚀毒重刃破开敌甲。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#422006", "#a16207", "#a3e635", "#ffffff"],
+        "effects": [
+            {"type": "poison", "value": 5, "turns": 3, "target": "enemy"},
+            {"type": "cleanse", "value": 1, "target": "self"},
+            {"type": "shield", "value": 7, "target": "self"},
+        ],
+    },
+    frozenset({"藤蔓", "风"}): {
+        "name": "飞叶回春",
+        "flavor": "青锋木叶随风旋切，叠毒同时回复生机。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#052e16", "#16a34a", "#6ee7b7", "#ffffff"],
+        "effects": [
+            {"type": "poison", "value": 4, "turns": 3, "target": "enemy"},
+            {"type": "heal", "value": 6, "target": "self"},
+        ],
+    },
+    frozenset({"藤蔓", "时间"}): {
+        "name": "枯荣毒藤",
+        "flavor": "加速藤蔓生长枯萎循环，吸取对手生机。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#052e16", "#ca8a04", "#4ade80", "#fef08a"],
+        "effects": [
+            {"type": "poison", "value": 5, "turns": 3, "target": "enemy"},
+            {"type": "vampiric", "value": 8, "target": "enemy"},
+        ],
+    },
+    frozenset({"甘露", "余烬"}): {
+        "name": "浴火回春",
+        "flavor": "余烬温养甘露生机，回复生命并留下余火。",
+        "vfx_id": "holy/divine-shield",
+        "palette": ["#064e3b", "#ea580c", "#34d399", "#fef08a"],
+        "effects": [
+            {"type": "heal", "value": 10, "target": "self"},
+            {"type": "burn", "value": 4, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"旋核", "折射"}): {
+        "name": "光核折射剑",
+        "flavor": "旋核折射化作连环光弹，破甲同时回复战意。",
+        "vfx_id": "arcane/arcane-orb",
+        "palette": ["#082f49", "#0ea5e9", "#67e8f9", "#ffffff"],
+        "effects": [
+            {"type": "multi_hit", "value": 5, "hits": 3, "target": "enemy"},
+            {"type": "vulnerable", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"旋核", "磁极"}): {
+        "name": "磁核剑盾阵",
+        "flavor": "磁极牵引旋核环绕周身，凝聚坚盾并震慑来敌。",
+        "vfx_id": "holy/divine-shield",
+        "palette": ["#1e293b", "#dc2626", "#38bdf8", "#ffffff"],
+        "effects": [
+            {"type": "shield", "value": 11, "target": "self"},
+            {"type": "weaken", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"雷", "余烬"}): {
+        "name": "雷烬居合斩",
+        "flavor": "雷弧引燃残烬瞬间拔刀，烈焰与电光交织。",
+        "vfx_id": "lightning/chain-lightning",
+        "palette": ["#450a0a", "#ea580c", "#facc15", "#ffffff"],
+        "effects": [
+            {"type": "damage", "value": 12, "target": "enemy"},
+            {"type": "burn", "value": 5, "turns": 2, "target": "enemy"},
+        ],
+    },
+    frozenset({"风", "镜像"}): {
+        "name": "镜风剑轮",
+        "flavor": "疾风携镜刃环绕护身，反弹强敌攻势。",
+        "vfx_id": "holy/divine-shield",
+        "palette": ["#0f172a", "#10b981", "#e2e8f0", "#ffffff"],
+        "effects": [
+            {"type": "shield", "value": 9, "target": "self"},
+            {"type": "reflect", "value": 65, "turns": 1, "target": "self"},
+        ],
+    },
+    frozenset({"时间", "镜像"}): {
+        "name": "时镜逆反",
+        "flavor": "倒映并延迟敌方动作，顺势凝聚护盾。",
+        "vfx_id": "arcane/time-stop",
+        "palette": ["#1e1b4b", "#64748b", "#fbbf24", "#ffffff"],
+        "effects": [
+            {"type": "copy_intent", "value": 10, "target": "enemy"},
+            {"type": "shield", "value": 8, "target": "self"},
+        ],
+    },
+    frozenset({"雷", "藤蔓"}): {
+        "name": "雷藤毒鞭",
+        "flavor": "导电藤蔓缠绕敌身，感电同时渗入剧毒。",
+        "vfx_id": "nature/poison-cloud",
+        "palette": ["#052e16", "#ca8a04", "#4ade80", "#fef08a"],
+        "effects": [
+            {"type": "poison", "value": 5, "turns": 3, "target": "enemy"},
+            {"type": "vulnerable", "value": 1, "turns": 2, "target": "enemy"},
+        ],
+    },
 }
 
 TOKEN_PREFIXES: dict[str, tuple[str, ...]] = {
@@ -1205,6 +1528,17 @@ PRESET_PREFERRED_AP: dict[frozenset[str], int] = {
     frozenset({"雷", "静默"}): 3,
     frozenset({"圣光", "火"}): 3,
     frozenset({"甘露", "虚空"}): 3,
+    # --- 新增 26 组刀剑/破局配方目标费用 ---
+    frozenset({"生锈", "风"}): 1,
+    frozenset({"藤蔓", "风"}): 1,
+    frozenset({"圣光", "风"}): 1,
+    frozenset({"生锈", "折射"}): 2,
+    frozenset({"风", "折射"}): 1,
+    frozenset({"磁极", "风"}): 2,
+    frozenset({"生锈", "重力"}): 3,
+    frozenset({"圣光", "重力"}): 3,
+    frozenset({"回响", "棱镜"}): 3,
+    frozenset({"生锈", "虚空"}): 3,
 }
 
 
@@ -1473,6 +1807,84 @@ def _choose_llm_target_ap(token_a: str, token_b: str, floor: int = 1) -> int:
     return random.choices([1, 2, 3], weights=[w1, w2, w3], k=1)[0]
 
 
+# 词元战术画像与流派定位（用于 AI Prompt 战术感知 + 后端流派底线校验）
+TOKEN_ARCHETYPE_GUIDE: dict[str, str] = {
+    "旋核": "形态核心（连击 multi_hit / 滞时 / 护盾）",
+    "火": "爆发+灼烧（damage / burn / delay_blast）",
+    "冰": "控场+护盾（shield / stun / weaken / multi_hit）",
+    "雷": "爆发+感电破防（multi_hit / vulnerable / stun）",
+    "风": "疾速低费连招（multi_hit / ap_gain / 轻巧副效）",
+    "时间": "延时引爆+控场（delay_blast / stun / ap_gain）",
+    "甘露": "续航治疗+净化（heal / cleanse / vampiric）",
+    "重力": "重击+破防压制（damage / stun / weaken）",
+    "折射": "多段分束+破防（multi_hit / vulnerable / copy_intent）",
+    "静默": "强控场+虚弱（weaken / stun / vulnerable）",
+    "生锈": "异变毒蚀+削弱（poison / weaken，专破爆发抗性）",
+    "镜像": "反弹+护盾反制（reflect / shield / copy_intent）",
+    "虚空": "吸血续航+易伤（vampiric / vulnerable）",
+    "藤蔓": "持续剧毒+缠绕续航（poison / heal / shield）",
+    "圣光": "护盾+治疗+净化（shield / heal / cleanse）",
+    "磁极": "护盾+磁力控制（shield / weaken / vulnerable）",
+    "棱镜": "多段连击+斩杀折射（multi_hit / execute / vulnerable）",
+    "余烬": "持续高灼烧（burn / delay_blast）",
+    "回响": "多段复读+回充AP（multi_hit / ap_gain）",
+}
+
+# 明确非直伤主导词元的底线效果映射：若 AI 返回的 effects 完全缺少对应核心机制，则轻量纠偏
+_ARCHETYPE_FLOOR_RULES: dict[str, tuple[set[str], AtomicEffect]] = {
+    "生锈": ({"poison", "weaken", "vulnerable"}, AtomicEffect(type="poison", value=5, turns=3, target="enemy")),
+    "藤蔓": ({"poison", "heal", "shield", "vampiric"}, AtomicEffect(type="poison", value=5, turns=3, target="enemy")),
+    "余烬": ({"burn", "delay_blast"}, AtomicEffect(type="burn", value=5, turns=3, target="enemy")),
+    "甘露": ({"heal", "cleanse", "vampiric"}, AtomicEffect(type="heal", value=8, target="self")),
+    "圣光": ({"shield", "heal", "cleanse"}, AtomicEffect(type="shield", value=9, target="self")),
+    "静默": ({"weaken", "stun", "vulnerable", "cleanse"}, AtomicEffect(type="weaken", value=1, turns=2, target="enemy")),
+    "镜像": ({"reflect", "shield", "copy_intent"}, AtomicEffect(type="reflect", value=70, turns=1, target="self")),
+}
+
+
+def enforce_token_archetype_floor(
+    token_a: str,
+    token_b: str,
+    effects: list[AtomicEffect],
+    adaptations: list[EnemyAdaptation] | None = None,
+    target_ap: int = 2,
+) -> list[AtomicEffect]:
+    """
+    轻量流派底线校验：
+    当输入词元包含明确非直伤定位（如生锈/藤蔓/甘露/静默/圣光/镜像/余烬）且 AI 输出完全缺少对应机制时，
+    自动把部分冗余直伤权重转成对应流派效果；若 AI 已遵循流派设计，则 100% 保留原创意。
+    """
+    result = [e.model_copy() for e in effects] if effects else [AtomicEffect(type="damage", value=10, target="enemy")]
+    dot_resisted = any(a.stat_type == "dot_resist" for a in (adaptations or []))
+    max_slots = 2 if target_ap == 1 else 3
+
+    for tok in (token_a.strip(), token_b.strip()):
+        rule = _ARCHETYPE_FLOOR_RULES.get(tok)
+        if not rule:
+            continue
+        expected_types, fallback_eff = rule
+        if any(e.type in expected_types for e in result):
+            continue
+
+        patch = fallback_eff.model_copy()
+        if tok == "生锈" and dot_resisted:
+            patch = AtomicEffect(type="weaken", value=1, turns=2, target="enemy")
+
+        # 压缩过高的直伤占比，腾出预算给补入的流派效果
+        for i, eff in enumerate(result):
+            if eff.type == "damage":
+                result[i] = eff.model_copy(update={"value": max(5, round(eff.value * 0.65))})
+
+        if len(result) < max_slots:
+            result.append(patch)
+        else:
+            # 满槽时替换最后一个纯直伤槽（或末槽）
+            replace_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].type == "damage"), len(result) - 1)
+            result[replace_idx] = patch
+
+    return result
+
+
 async def synthesize_card(req: SynthesizeRequest) -> SynthesizedCard:
     cfg = req.llm_config
     has_llm = bool(cfg and cfg.base_url.strip() and cfg.api_key.strip())
@@ -1482,19 +1894,35 @@ async def synthesize_card(req: SynthesizeRequest) -> SynthesizedCard:
     model = cfg.model.strip() or "deepseek-chat"
     target_ap = _choose_llm_target_ap(req.token_a, req.token_b, req.floor)
     tier_hint = _AP_TIER_GUIDANCE[target_ap]
+    _, adaptations = compute_enemy_adaptation(req.player_profile, req.floor)
+
+    guide_a = TOKEN_ARCHETYPE_GUIDE.get(req.token_a.strip(), "自由词元（结合字面语义发挥特色机制）")
+    guide_b = TOKEN_ARCHETYPE_GUIDE.get(req.token_b.strip(), "自由词元（结合字面语义发挥特色机制）")
+    if adaptations:
+        adapt_lines = [f"{a.label}（{a.description}）" for a in adaptations]
+        adapt_hint = "；".join(adapt_lines) + " —— 请避开被敌方抗性克制的打法，优先发挥词元变招/破局机制。"
+    else:
+        adapt_hint = "无特殊抗性，可按双方词元特色自由构建攻防/异常/控制联动。"
 
     system_prompt = (
         "你是Roguelike卡牌游戏《词元炼金术》的AIGC技能与视觉导演。"
-        "玩家每回合总共只有3AP，请严格按照本次指定的目标费用档位设计技能（区分1AP轻巧连招、2AP常规主力、3AP终结大招，不要每张都堆满高数值），"
-        "仅输出单个合法JSON对象，不要解释、不要Markdown代码块。\n"
-        "2AP主力卡JSON示例:\n"
-        '{"name":"霜刃破防","flavor":"寒气裂甲，为下一击铺路","ai_rationale":"冰刃直伤+易伤联动","vfx_id":"ice/ice-spike",'
-        '"palette":["#082f49","#0284c7","#38bdf8","#e0f2fe"],'
-        '"vfx_script":{"screen_tint":"none","sigil":"crosshair","secondary_vfx":null},'
-        '"effects":[{"type":"damage","value":11,"turns":1,"hits":1,"target":"enemy"},'
+        "玩家每回合总共只有3AP，请严格按照目标费用档位与词元战术定位设计技能（区分1AP轻巧连招、2AP常规主力、3AP终结大招），"
+        "严禁把辅助/异常/控制词元全部强行做成纯直伤。仅输出单个合法JSON对象，不要解释、不要Markdown代码块。\n"
+        "示例1（2AP异变破局·生锈+静默）:\n"
+        '{"name":"静默锈蚀","flavor":"无声氧化腐朽敌甲并大幅削弱攻势","ai_rationale":"剧毒+虚弱破爆发抗性","vfx_id":"nature/poison-cloud",'
+        '"palette":["#1c1917","#78350f","#d97706","#a3e635"],'
+        '"vfx_script":{"screen_tint":"none","sigil":"hex","secondary_vfx":null},'
+        '"effects":[{"type":"poison","value":5,"turns":3,"hits":1,"target":"enemy"},'
+        '{"type":"weaken","value":1,"turns":2,"hits":1,"target":"enemy"}]}\n'
+        "示例2（2AP刀剑连击·风+折射）:\n"
+        '{"name":"裂空飞剑阵","flavor":"御风折射化出数道光剑齐射贯穿","ai_rationale":"多段连击+易伤铺垫","vfx_id":"arcane/arcane-beam",'
+        '"palette":["#042f2e","#0d9488","#2dd4bf","#ffffff"],'
+        '"vfx_script":{"screen_tint":"gold","sigil":"crosshair","secondary_vfx":null},'
+        '"effects":[{"type":"multi_hit","value":4,"turns":0,"hits":3,"target":"enemy"},'
         '{"type":"vulnerable","value":1,"turns":2,"hits":1,"target":"enemy"}]}\n'
         "规则:\n"
-        "- name: 2-6字有画面感，禁止含'共鸣'二字\n"
+        "- name: 2-6字有画面感（炼金/刀剑/法术皆可），禁止含'共鸣'二字\n"
+        "- 若词元包含异常/治疗/防御/控制定位（如生锈/藤蔓/甘露/圣光/静默/镜像/余烬），effects 必须包含对应核心效果（poison/burn/heal/shield/weaken/reflect/cleanse），不得退化为纯damage\n"
         f"- vfx_id与secondary_vfx(可为null)必须选自: {json.dumps(ALLOWED_VFX_IDS, ensure_ascii=False)}\n"
         '- screen_tint选自: ["none","crimson","invert","grayscale","gold","violet"]；'
         'sigil选自: ["none","eye","clock","spiral","crosshair","hex"]\n'
@@ -1502,9 +1930,10 @@ async def synthesize_card(req: SynthesizeRequest) -> SynthesizedCard:
         "- heal(直接回复自身生命,target:self,value:6-18), reflect(反弹敌攻百分比,target:self,value:50-100), copy_intent(洞察复制敌方攻击力加伤), execute(斩杀,目标损血越多伤害越高)。"
     )
     user_prompt = (
-        f"词元A: {req.token_a}\n"
-        f"词元B: {req.token_b}\n"
+        f"词元A: {req.token_a}（定位: {guide_a}）\n"
+        f"词元B: {req.token_b}（定位: {guide_b}）\n"
         f"当前关卡: 第{req.floor}层\n"
+        f"敌方当前抗性/战术建议: {adapt_hint}\n"
         f"目标费用档位: {tier_hint}"
     )
 
@@ -1560,6 +1989,10 @@ async def synthesize_card(req: SynthesizeRequest) -> SynthesizedCard:
         if not raw_effects:
             raw_effects = [AtomicEffect(type="damage", value=12, target="enemy")]
 
+        raw_effects = enforce_token_archetype_floor(
+            req.token_a, req.token_b, raw_effects, adaptations=adaptations, target_ap=target_ap
+        )
+
         vfx_id = str(parsed.get("vfx_id", ""))
         if vfx_id not in ALLOWED_VFX_IDS:
             vfx_id = "arcane/arcane-orb" if "旋核" in (req.token_a, req.token_b) else ALLOWED_VFX_IDS[0]
@@ -1610,3 +2043,54 @@ async def synthesize_card(req: SynthesizeRequest) -> SynthesizedCard:
     except Exception as exc:
         err_name = type(exc).__name__
         return _offline_synthesize(req, fallback_reason=f"LLM 降级({err_name})")
+
+
+def find_sample_recipe_hint(
+    candidate_name: str,
+    owned_names: list[str],
+    resist_types: set[str] | None = None,
+) -> str:
+    """从玩家当前已持有词元中，为候选词元挑出 1 组真实可合且最契合破局的离线配方提示。"""
+    resists = resist_types or set()
+    preferred_styles: set[str] = set()
+    if "burst_resist" in resists:
+        preferred_styles.update({"dot", "control"})
+    if "dot_resist" in resists:
+        preferred_styles.update({"burst", "control"})
+    if "shield_break" in resists:
+        preferred_styles.update({"sustain", "burst"})
+    if "control_resist" in resists:
+        preferred_styles.update({"burst", "dot"})
+
+    best_score = -1.0
+    best_hint = ""
+    seen: set[str] = set()
+    partners = [n for n in owned_names if n and n != candidate_name and not (n in seen or seen.add(n))]
+    if not partners:
+        partners = [t.name for t in BASE_TOKENS[:7] if t.name != candidate_name]
+
+    for partner in partners:
+        pair_key = frozenset({candidate_name, partner})
+        if pair_key not in PRESET_RECIPES:
+            continue
+        recipe = PRESET_RECIPES[pair_key]
+        effs = [AtomicEffect(**e) for e in recipe["effects"]]
+        pref_ap = PRESET_PREFERRED_AP.get(pair_key, 2)
+        _, ap_cost, p_score, _, style_tags = evaluate_and_balance(effs, floor=2, preferred_ap=pref_ap)
+
+        rank = p_score / 100.0
+        if preferred_styles and any(st in preferred_styles for st in style_tags):
+            rank += 3.0
+        if ap_cost in (1, 2):
+            rank += 0.35
+        if rank > best_score:
+            best_score = rank
+            best_hint = f"+{partner} → {recipe['name']} ({ap_cost}AP)"
+
+    if best_hint:
+        return best_hint
+
+    # 兜底：若该候选词元与当前卡组无预设配方，走离线语义合成确保给出 100% 真实可合的配方
+    fallback_partner = partners[0]
+    card = _offline_synthesize(SynthesizeRequest(token_a=candidate_name, token_b=fallback_partner, floor=2))
+    return f"+{fallback_partner} → {card.name} ({card.ap_cost}AP)"

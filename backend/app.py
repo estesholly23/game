@@ -20,7 +20,14 @@ from schemas import (
     TestLlmResponse,
     TokenItem,
 )
-from synth_engine import ALLOWED_VFX_IDS, BASE_TOKENS, synthesize_card, test_llm_connection
+from synth_engine import (
+    ALLOWED_VFX_IDS,
+    BASE_TOKENS,
+    TOKEN_BY_ID,
+    find_sample_recipe_hint,
+    synthesize_card,
+    test_llm_connection,
+)
 
 app = FastAPI(title="Token Alchemist API", version="0.2.0")
 
@@ -93,10 +100,17 @@ def post_recommend(req: RecommendRequest) -> RecommendResponse:
         adaptations=req.adaptations,
         all_tokens=BASE_TOKENS,
     )
+    owned_names = [TOKEN_BY_ID[tid].name for tid in req.owned_ids if tid in TOKEN_BY_ID]
+    resist_types = {a.stat_type for a in req.adaptations}
+    recipe_hints = {
+        tok.id: find_sample_recipe_hint(tok.name, owned_names, resist_types)
+        for tok in candidates
+    }
     return RecommendResponse(
         candidates=candidates,
         recommended_id=recommended_id,
         reason=reason,
+        recipe_hints=recipe_hints,
     )
 
 

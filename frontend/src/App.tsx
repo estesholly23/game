@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { BookOpen, Cpu, Music, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react'
 import {
+  deleteCodexCardApi,
   fetchAdaptations,
   fetchCodex,
   fetchRecommendations,
   fetchTokens,
   loadLlmConfig,
+  saveCodexCard,
   synthesizeCard,
 } from './api/client'
 import { AiInsightDrawer } from './components/AiInsightDrawer'
@@ -29,32 +31,58 @@ import type {
 const MAX_AP = 3
 const MAX_HP = 56
 const MAX_SYNTHS_PER_TURN = 3
-const MAX_AI_CODEX_CARDS = 60
 const CODEX_STORAGE_KEY = 'token_alchemist_codex_v1'
 
 function codexSlotKey(card: SynthesizedCard): string {
   // 与后端 codex_store.py 保持完全一致：(无序词元配方, 来源引擎, ap_cost)
-  const recipe = [...(card.source_tokens || [])].sort().join('|')
+  const recipe = [...(card.source_tokens || [])]
+    .map((t) => String(t).trim())
+    .sort()
+    .join('|')
   const mode = card.engine_mode || 'offline'
   return `${recipe}::${mode}::${card.ap_cost}`
 }
 
 function normalizeCodexList(items: SynthesizedCard[]): SynthesizedCard[] {
+  // 默认保留首次收录，同槽位与同 ID 均严格去重，不静默覆盖旧卡（与后端 codex_store.py 保持一致）
   const bySlot = new Map<string, SynthesizedCard>()
+  const seenIds = new Set<string>()
   for (const item of items) {
     if (!item?.name) continue
     const key = codexSlotKey(item)
-    const prev = bySlot.get(key)
-    if (!prev || item.power_score >= prev.power_score || (!prev.vfx_script && item.vfx_script)) {
-      bySlot.set(key, item)
-    }
+    if (bySlot.has(key)) continue
+    if (item.id && seenIds.has(item.id)) continue
+    bySlot.set(key, item)
+    if (item.id) seenIds.add(item.id)
   }
   const all = Array.from(bySlot.values())
   const byScoreDesc = (x: SynthesizedCard, y: SynthesizedCard) =>
     y.power_score - x.power_score || x.name.localeCompare(y.name, 'zh-CN')
-  const aiCards = all.filter((c) => c.engine_mode === 'llm').sort(byScoreDesc).slice(0, MAX_AI_CODEX_CARDS)
-  const offlineCards = all.filter((c) => c.engine_mode !== 'llm').sort(byScoreDesc)
-  return [...aiCards, ...offlineCards].sort(byScoreDesc)
+  return all.sort(byScoreDesc)
+}
+
+const STYLE_LABELS: Record<string, string> = {
+  burst: '直伤爆发',
+  dot: '持续异常',
+  defense: '护盾防御',
+  control: '控场削弱',
+  sustain: '回复续航',
+}
+
+function buildBattleRecap(
+  outcome: 'victory' | 'defeat',
+  curProfile: PlayerProfile,
+  curAdaptations: EnemyAdaptation[],
+  detail: string,
+): string {
+  const entries = Object.entries(curProfile.style_counts || {}).sort((a, b) => b[1] - a[1])
+  const topStyle = entries[0]?.[1] > 0 ? (STYLE_LABELS[entries[0][0]] ?? entries[0][0]) : '均衡试探'
+  const adaptText =
+    curAdaptations.length > 0
+      ? ` · 本层抗性 ${curAdaptations.map((a) => a.badge).join(' / ')}`
+      : ''
+  const endPrefix = outcome === 'victory' ? '决胜' : '终结于'
+  return `主力流派：${topStyle}${adaptText} · ${endPrefix}：${detail}`
 }
 
 function loadCodex(): SynthesizedCard[] {
@@ -139,9 +167,19 @@ export default function App() {
     candidates: TokenItem[]
     recommendedId: string
     reason: string
-  }>({ open: false, candidates: [], recommendedId: '', reason: '' })
+    recipeHints: Record<string, string>
+    nextAdaptations: EnemyAdaptation[]
+  }>({
+    open: false,
+    candidates: [],
+    recommendedId: '',
+    reason: '',
+    recipeHints: {},
+    nextAdaptations: [],
+  })
 
   const [gameResult, setGameResult] = useState<'playing' | 'victory' | 'defeat'>('playing')
+  const [recapText, setRecapText] = useState('')
   const [bannerInfo, setBannerInfo] = useState<StageBannerInfo | null>(null)
   const bannerTimerRef = useRef<number | null>(null)
 
@@ -173,13 +211,29 @@ export default function App() {
     return res
   }
 
+  // 第 1 层首回合保底含「火、风、时间」，确保开局必能打出 1AP + 2AP 组合；第 2 回合起恢复全随机
+  const drawOpeningHand = (pool: TokenItem[]) => {
+    if (pool.length === 0) return []
+    const guaranteedNames = ['火', '风', '时间']
+    const guaranteed = guaranteedNames
+      .map((n) => pool.find((t) => t.name === n))
+      .filter((t): t is TokenItem => Boolean(t))
+    const restPool = pool.filter((t) => !guaranteedNames.includes(t.name))
+    const fillerPool = restPool.length > 0 ? restPool : pool
+    const extra: TokenItem[] = []
+    while (guaranteed.length + extra.length < 5) {
+      extra.push(fillerPool[Math.floor(Math.random() * fillerPool.length)])
+    }
+    return [...guaranteed, ...extra]
+  }
+
   useEffect(() => {
     fetchTokens()
       .then((list) => {
         setAllTokens(list)
         const starter = list.slice(0, 7)
         setDeckTokens(starter)
-        setHandTokens(drawHand(starter, 5))
+        setHandTokens(drawOpeningHand(starter))
         showStageBanner(1, getEnemyForFloor(1))
       })
       .catch(() => setStatusMsg('后端连接失败，请确认 main.py 已启动'))
@@ -188,7 +242,8 @@ export default function App() {
       .then((serverCodex) => {
         if (serverCodex.length > 0) {
           setCodex((local) => {
-            const merged = mergeCodexLists(local, serverCodex)
+            // 服务端持久化图谱作为优先基准，避免本地旧缓存覆盖首次收录
+            const merged = mergeCodexLists(serverCodex, local)
             saveCodex(merged)
             return merged
           })
@@ -225,7 +280,7 @@ export default function App() {
     setAdaptations([])
     setProfile(createInitialProfile())
     setDeckTokens(starter)
-    setHandTokens(drawHand(starter, 5))
+    setHandTokens(drawOpeningHand(starter))
     setSlotA(null)
     setSlotB(null)
     setCards([])
@@ -233,6 +288,7 @@ export default function App() {
     setInspirationLeft(2)
     setFreeRefreshLeft(1)
     setSynthsLeft(MAX_SYNTHS_PER_TURN)
+    setRecapText('')
     setGameResult('playing')
     setStatusMsg('新冒险已开启')
     canvasRef.current?.clearEffects()
@@ -290,6 +346,8 @@ export default function App() {
         player_profile: profile,
         llm_config: llmCfg,
       })
+      // 拿到卡瞬间立刻派发后台 Web Worker 预烘焙四层像素特效（充分利用聚能与亮相窗口，出牌 0 卡顿）
+      canvasRef.current?.prebakeCardFx(card)
       // 离线极速返回时保留 520ms 战场法阵双球聚能，真 AI 模式 (>520ms) 零额外延迟
       const elapsed = performance.now() - t0
       if (elapsed < 520) {
@@ -333,32 +391,44 @@ export default function App() {
     }
   }
 
-  const triggerFloorCleared = async (nextProfile: PlayerProfile, currentAdapt: EnemyAdaptation[]) => {
+  const triggerFloorCleared = async (
+    nextProfile: PlayerProfile,
+    finishSource = '技能终结',
+  ) => {
     if (floor >= 5) {
       sfx.playVictory()
+      setRecapText(buildBattleRecap('victory', nextProfile, adaptations, finishSource))
       setGameResult('victory')
       setStatusMsg('全部 5 层通关！规则已被重构')
       return
     }
+    const nextFloor = floor + 1
     setBusy(true)
     try {
+      // 先计算即将进入的下一层抗性，使奖励推荐、下层预警与实际进层抗性 100% 同源
+      const nextAdaptRes = await fetchAdaptations(nextProfile, nextFloor)
+      const nextAdaptations = nextAdaptRes.adaptations
       const rec = await fetchRecommendations({
         player_profile: nextProfile,
         owned_ids: deckTokens.map((t) => t.id),
-        adaptations: currentAdapt,
+        adaptations: nextAdaptations,
       })
       setRewardState({
         open: true,
         candidates: rec.candidates,
         recommendedId: rec.recommended_id,
         reason: rec.reason,
+        recipeHints: rec.recipe_hints ?? {},
+        nextAdaptations,
       })
     } catch {
       setRewardState({
         open: true,
-        candidates: allTokens.slice(6, 9),
-        recommendedId: allTokens[6]?.id ?? '',
+        candidates: allTokens.slice(7, 10),
+        recommendedId: allTokens[7]?.id ?? '',
         reason: '补强词库维度',
+        recipeHints: {},
+        nextAdaptations: [],
       })
     } finally {
       setBusy(false)
@@ -404,11 +474,19 @@ export default function App() {
       setTimeout(() => {
         setBusy(false)
         if (out.playerHp <= 0) {
+          setRecapText(
+            buildBattleRecap(
+              'defeat',
+              snap.profile,
+              snap.adaptations,
+              `${enemy.name}「${intent.label}」`,
+            ),
+          )
           setGameResult('defeat')
           return
         }
         if (out.enemyHp <= 0) {
-          triggerFloorCleared(snap.profile, snap.adaptations)
+          triggerFloorCleared(snap.profile, '异常/反制结算击倒')
           return
         }
         setTurnIndex((t) => t + 1)
@@ -423,13 +501,13 @@ export default function App() {
     if (out.enemyHp > 0 && !wasStunned) {
       sfx.playEnemyCast()
       let impactSettled = false
-      const settleImpact = () => {
+      const settleImpact = (meta?: { usedDspAudio?: boolean }) => {
         if (impactSettled) return
         impactSettled = true
         for (const pop of playerPopups) {
           canvasRef.current?.pushPopup('player', pop.text, pop.color)
         }
-        if (playerPopups.some((p) => p.text.startsWith('-'))) {
+        if (!meta?.usedDspAudio && playerPopups.some((p) => p.text.startsWith('-'))) {
           sfx.playHurt()
         }
         setPlayerHp(out.playerHp)
@@ -495,12 +573,20 @@ export default function App() {
 
       if (out.playerHp <= 0) {
         setBusy(false)
+        setRecapText(
+          buildBattleRecap(
+            'defeat',
+            out.updatedProfile,
+            adaptations,
+            `敌方反刺反伤（施放「${card.name}」）`,
+          ),
+        )
         setGameResult('defeat')
         return
       }
       if (out.enemyHp <= 0) {
         setBusy(false)
-        triggerFloorCleared(out.updatedProfile, adaptations)
+        triggerFloorCleared(out.updatedProfile, `「${card.name}」`)
         return
       }
 
@@ -525,16 +611,17 @@ export default function App() {
     }
 
     let impactHandled = false
-    const onCardImpact = () => {
+    const onCardImpact = (meta?: { usedDspAudio?: boolean }) => {
       if (impactHandled) return
       impactHandled = true
+      const usedDsp = Boolean(meta?.usedDspAudio)
 
       if (out.hitSteps.length > 0) {
-        // 多段连击：间隔 95ms 逐段跳字、逐段扣血与轻震屏
+        // 多段连击：间隔 95ms 逐段跳字、逐段扣血与轻震屏；首段命中若已有 DSP 打击音轨则跳过重复 8-bit 撞击音
         const STEP_MS = 95
         out.hitSteps.forEach((step, idx) => {
           window.setTimeout(() => {
-            sfx.playHit()
+            if (!usedDsp || idx > 0) sfx.playHit()
             canvasRef.current?.shakeScreen(3.5)
             canvasRef.current?.pushPopup('enemy', step.label, step.color)
             setEnemyHp(step.enemyHpAfter)
@@ -550,8 +637,10 @@ export default function App() {
           finalizeCardPlay()
         }, tailDelay)
       } else {
-        if (out.totalDamageDealt > 0) sfx.playHit()
-        else if (out.shieldGained > 0 || out.healDone > 0) sfx.playShield()
+        if (!usedDsp) {
+          if (out.totalDamageDealt > 0) sfx.playHit()
+          else if (out.shieldGained > 0 || out.healDone > 0) sfx.playShield()
+        }
         for (const pop of out.popups) {
           canvasRef.current?.pushPopup(pop.target, pop.text, pop.color)
         }
@@ -565,7 +654,7 @@ export default function App() {
       card.palette,
       onCardImpact,
       card.vfx_script,
-      { castStyle: hasEnemy ? 'attack' : 'buff' },
+      { castStyle: hasEnemy ? 'attack' : 'buff', card },
     )
     // 安全兜底：极端情况下特效回调未触发也绝不卡死回合
     window.setTimeout(onCardImpact, 950)
@@ -598,6 +687,55 @@ export default function App() {
     })
   }
 
+  const codexBySlot = useMemo(() => {
+    const map = new Map<string, SynthesizedCard>()
+    for (const c of codex) {
+      const k = codexSlotKey(c)
+      if (!map.has(k)) map.set(k, c)
+    }
+    return map
+  }, [codex])
+
+  const getOverwriteTarget = (card: SynthesizedCard): SynthesizedCard | null => {
+    const existing = codexBySlot.get(codexSlotKey(card))
+    if (!existing || existing.id === card.id) return null
+    return existing
+  }
+
+  const handleOverwriteCodex = async (card: SynthesizedCard) => {
+    const slotKey = codexSlotKey(card)
+    setCodex((prev) => {
+      const next = normalizeCodexList([card, ...prev.filter((c) => codexSlotKey(c) !== slotKey)])
+      saveCodex(next)
+      return next
+    })
+    setStatusMsg(`已用「${card.name}」覆盖技能库旧卡`)
+    try {
+      const updated = await saveCodexCard(card)
+      const normalized = normalizeCodexList(updated)
+      setCodex(normalized)
+      saveCodex(normalized)
+    } catch {
+      // 本地已即时更新，后端异步失败不阻塞战斗
+    }
+  }
+
+  const handleDeleteCodexCard = async (cardId: string) => {
+    setCodex((prev) => {
+      const next = prev.filter((c) => c.id !== cardId)
+      saveCodex(next)
+      return next
+    })
+    try {
+      const updated = await deleteCodexCardApi(cardId)
+      const normalized = normalizeCodexList(updated)
+      setCodex(normalized)
+      saveCodex(normalized)
+    } catch {
+      // ignore
+    }
+  }
+
   const handleQuickFillRecipe = (tokenA: string, tokenB: string) => {
     const foundA = handTokens.find((t) => t.name === tokenA)
     const foundB = handTokens.find((t) => t.name === tokenB)
@@ -614,9 +752,17 @@ export default function App() {
     const nextFloor = floor + 1
     const nextDeck = [...deckTokens, tok]
     const nextEnemy = getEnemyForFloor(nextFloor)
+    const precomputedAdaptations = rewardState.nextAdaptations
 
     setDeckTokens(nextDeck)
-    setRewardState({ open: false, candidates: [], recommendedId: '', reason: '' })
+    setRewardState({
+      open: false,
+      candidates: [],
+      recommendedId: '',
+      reason: '',
+      recipeHints: {},
+      nextAdaptations: [],
+    })
     setFloor(nextFloor)
     setTurnIndex(0)
     setPlayerHp((hp) => Math.min(MAX_HP, hp + 25))
@@ -633,19 +779,23 @@ export default function App() {
     setInspirationLeft((n) => Math.min(2, n + 1))
     canvasRef.current?.clearEffects()
 
-    try {
-      const ad = await fetchAdaptations(profile, nextFloor)
-      setAdaptations(ad.adaptations)
-      setStatusMsg(
-        ad.adaptations.length > 0
-          ? `第 ${nextFloor} 层 · 敌人已适应你的流派`
-          : `进入第 ${nextFloor} 层`,
-      )
-      showStageBanner(nextFloor, nextEnemy, ad.adaptations[0]?.badge)
-    } catch {
-      setAdaptations([])
-      showStageBanner(nextFloor, nextEnemy)
+    // 直接复用奖励页已预告的下一层抗性，确保预警与实战 100% 一致
+    let finalAdaptations = precomputedAdaptations
+    if (finalAdaptations.length === 0) {
+      try {
+        const ad = await fetchAdaptations(profile, nextFloor)
+        finalAdaptations = ad.adaptations
+      } catch {
+        finalAdaptations = []
+      }
     }
+    setAdaptations(finalAdaptations)
+    setStatusMsg(
+      finalAdaptations.length > 0
+        ? `第 ${nextFloor} 层 · 敌人已适应你的流派`
+        : `进入第 ${nextFloor} 层`,
+    )
+    showStageBanner(nextFloor, nextEnemy, finalAdaptations[0]?.badge)
   }
 
   const isLlmActive = Boolean(llmCfg.base_url.trim() && llmCfg.api_key.trim())
@@ -790,6 +940,7 @@ export default function App() {
           codex={codex}
           handTokens={handTokens}
           onQuickFill={handleQuickFillRecipe}
+          onDeleteCard={handleDeleteCodexCard}
         />
       </main>
 
@@ -820,6 +971,8 @@ export default function App() {
           onDismissWarning={() => setLlmWarning(null)}
           justForgedCardId={justForgedCardId}
           forgeFlashKey={forgeFlashKey}
+          getOverwriteTarget={getOverwriteTarget}
+          onOverwriteCodex={handleOverwriteCodex}
         />
       </footer>
 
@@ -843,15 +996,19 @@ export default function App() {
       <RewardModal
         open={rewardState.open}
         floor={floor}
+        nextFloor={Math.min(5, floor + 1)}
+        nextEnemyName={getEnemyForFloor(Math.min(5, floor + 1)).name}
+        nextAdaptations={rewardState.nextAdaptations}
         candidates={rewardState.candidates}
         recommendedId={rewardState.recommendedId}
         reason={rewardState.reason}
+        recipeHints={rewardState.recipeHints}
         onPick={handlePickReward}
       />
 
       {gameResult !== 'playing' && (
         <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <div className="pixel-panel rounded-lg p-6 max-w-sm w-full text-center space-y-3 border border-amber-500/50">
+          <div className="pixel-panel rounded-lg p-6 max-w-md w-full text-center space-y-3 border border-amber-500/50">
             <div className="text-2xl font-mono font-bold text-amber-300">
               {gameResult === 'victory' ? '🏆 地牢通关' : '💀 炼金失败'}
             </div>
@@ -859,6 +1016,14 @@ export default function App() {
               抵达第 {floor}/5 层 · 累计出牌 {profile.cards_played} 张 · 灵感造词{' '}
               {profile.custom_synths} 次
             </div>
+            {recapText && (
+              <div
+                data-battle-recap="true"
+                className="px-3 py-2 rounded bg-slate-900/90 border border-slate-700/80 text-[11px] font-mono text-slate-300 leading-relaxed"
+              >
+                {recapText}
+              </div>
+            )}
             <button
               type="button"
               onClick={resetRun}

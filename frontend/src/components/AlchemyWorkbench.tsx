@@ -35,6 +35,8 @@ interface AlchemyWorkbenchProps {
   onDismissWarning?: () => void
   justForgedCardId?: string | null
   forgeFlashKey?: number
+  getOverwriteTarget?: (card: SynthesizedCard) => SynthesizedCard | null
+  onOverwriteCodex?: (card: SynthesizedCard) => void
 }
 
 const FORGE_STAGES = ['词元聚能中...', '推演法则与特效...', 'AI 数值平衡定型...']
@@ -469,20 +471,32 @@ export function AlchemyWorkbench(props: AlchemyWorkbenchProps) {
               const canPlay = props.playerAp >= card.ap_cost && !props.busy
               const isAi = card.engine_mode === 'llm'
               const isNew = props.justForgedCardId === card.id
+              const overwriteOld = props.getOverwriteTarget?.(card) ?? null
+              const triggerPlay = () => {
+                if (!canPlay) return
+                setHovered(null)
+                props.onPlayCard(card)
+              }
               return (
-                <button
+                <div
                   key={card.id}
-                  type="button"
-                  disabled={!canPlay}
-                  onClick={() => {
-                    setHovered(null)
-                    props.onPlayCard(card)
+                  role="button"
+                  tabIndex={canPlay ? 0 : -1}
+                  aria-disabled={!canPlay}
+                  onClick={triggerPlay}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault()
+                      triggerPlay()
+                    }
                   }}
                   onMouseEnter={(e) => showCardTooltip(card, e.currentTarget)}
                   onMouseLeave={() => setHovered(null)}
                   onFocus={(e) => showCardTooltip(card, e.currentTarget)}
                   onBlur={() => setHovered(null)}
-                  className={`${isAi ? 'pixel-card-ai' : 'pixel-card'} ${isNew ? 'card-pop-in' : ''} shrink-0 w-44 rounded-md px-2.5 py-2 text-left flex flex-col justify-between gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed transition cursor-pointer`}
+                  className={`${isAi ? 'pixel-card-ai' : 'pixel-card'} ${isNew ? 'card-pop-in' : ''} shrink-0 w-44 rounded-md px-2.5 py-2 text-left flex flex-col justify-between gap-1.5 transition ${
+                    canPlay ? 'cursor-pointer' : 'opacity-45 cursor-not-allowed'
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className={`text-sm font-bold truncate ${isAi ? 'text-sky-200' : 'text-amber-200'}`}>
@@ -510,11 +524,26 @@ export function AlchemyWorkbench(props: AlchemyWorkbenchProps) {
 
                   <div className="flex items-center justify-between gap-1 text-[10px] font-mono text-slate-400 pt-1 border-t border-slate-800/80">
                     <span className="truncate">{card.source_tokens.join(' + ')}</span>
-                    <span className={`shrink-0 ${isAi ? 'text-sky-300 font-bold' : 'text-amber-400/90'}`}>
-                      {card.power_score}·{isAi ? 'AI' : 'LOC'}
-                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {overwriteOld && props.onOverwriteCodex && (
+                        <button
+                          type="button"
+                          title={`覆盖技能库同槽旧卡「${overwriteOld.name}」(${overwriteOld.power_score}分)`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            props.onOverwriteCodex?.(card)
+                          }}
+                          className="px-1 py-0.2 rounded bg-cyan-500/20 border border-cyan-400/60 text-cyan-200 hover:bg-cyan-400 hover:text-slate-950 text-[9px] font-bold transition cursor-pointer"
+                        >
+                          覆盖(旧{overwriteOld.power_score})
+                        </button>
+                      )}
+                      <span className={`${isAi ? 'text-sky-300 font-bold' : 'text-amber-400/90'}`}>
+                        {card.power_score}·{isAi ? 'AI' : 'LOC'}
+                      </span>
+                    </div>
                   </div>
-                </button>
+                </div>
               )
             })
           )}

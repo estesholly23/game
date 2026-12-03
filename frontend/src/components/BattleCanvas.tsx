@@ -18,6 +18,7 @@ import type {
   SynthesizedCard,
   VfxScript,
 } from '../types/game'
+import { ComposableVfxEngine } from '../vfx/ComposableVfxEngine'
 import { PixelFxEngine } from '../vfx/PixelFxEngine'
 
 export interface ForgeTokenBrief {
@@ -39,19 +40,24 @@ export interface StageBannerInfo {
   adaptBadge?: string
 }
 
+export interface FxImpactMeta {
+  usedDspAudio?: boolean
+}
+
 export interface BattleCanvasHandle {
   playSkillFx: (
     vfxId: string,
     target: 'enemy' | 'self',
     palette?: string[],
-    onImpact?: () => void,
+    onImpact?: (meta?: FxImpactMeta) => void,
     vfxScript?: VfxScript,
-    opts?: { castStyle?: 'attack' | 'buff'; silentPose?: boolean },
+    opts?: { castStyle?: 'attack' | 'buff'; silentPose?: boolean; card?: SynthesizedCard },
   ) => void
+  prebakeCardFx: (card: SynthesizedCard) => void
   playEnemyAttackFx: (
     intentKind: EnemyIntent['kind'],
     spriteKind: EnemyTemplate['spriteKind'],
-    onImpact?: () => void,
+    onImpact?: (meta?: FxImpactMeta) => void,
   ) => void
   playForgeComplete: (card: SynthesizedCard) => void
   pushPopup: (target: 'enemy' | 'player', text: string, color: string) => void
@@ -167,10 +173,15 @@ function describeEnemyIntent(intent: EnemyIntent, stunned: boolean, weakenTurns:
       timing: '触发时机：敌方回合开始时消耗眩晕并跳过本回合动作。',
     }
   }
-  const actualVal = weakenTurns > 0 ? Math.round(intent.value * 0.72) : intent.value
-  const weakNote = weakenTurns > 0 ? `（当前受虚弱影响，实际约 ${actualVal}）` : ''
+  const hits = Math.max(1, intent.hits ?? 1)
+  const basePerHit = intent.damage
+  const actualPerHit = weakenTurns > 0 ? Math.round(basePerHit * 0.72) : basePerHit
+  const actualTotal = actualPerHit * hits
+  const dmgDesc = hits > 1 ? `${actualPerHit}×${hits}（共 ${actualTotal} 点）` : `${actualTotal} 点`
+  const weakNote = weakenTurns > 0 ? `（受虚弱 28% 减伤后）` : ''
+
   if (intent.kind === 'defend') {
-    const counter = Math.max(4, Math.round(actualVal * 0.6))
+    const sh = intent.shield ?? 0
     return {
       id: 'enemy-intent',
       side: 'right',
@@ -178,19 +189,25 @@ function describeEnemyIntent(intent: EnemyIntent, stunned: boolean, weakenTurns:
       title: `敌方意图 · 铁壁反击`,
       category: '敌方意图',
       categoryCls: 'bg-sky-500/20 text-sky-300 border-sky-500/50',
-      detail: `敌人将先获得 ${intent.value} 点护盾，随后发起约 ${counter} 点反击伤害${weakNote}。`,
+      detail: `敌人将先获得 ${sh} 点护盾，随后发起 ${dmgDesc}反击伤害${weakNote}。`,
       timing: '建议：本回合可叠盾防御、施加易伤或直接眩晕打断。',
     }
   }
   if (intent.kind === 'debuff') {
+    const isWeaken = intent.debuff === 'weaken'
+    const debuffDesc = isWeaken
+      ? `🥀虚弱（你的直伤降低 25%，持续 ${intent.debuffTurns ?? 2} 回合）`
+      : `🔥灼烧（每回合 ${intent.debuffValue ?? 2} 点，持续 ${intent.debuffTurns ?? 2} 回合）`
     return {
       id: 'enemy-intent',
       side: 'right',
-      icon: '🔥',
+      icon: isWeaken ? '🥀' : '🔥',
       title: `敌方意图 · 异常侵袭`,
       category: '敌方意图',
-      categoryCls: 'bg-orange-500/20 text-orange-300 border-orange-500/50',
-      detail: `敌人将造成 ${actualVal} 点伤害${weakNote}，并附加 🔥灼烧（每回合 2 点，持续 2 回合）。`,
+      categoryCls: isWeaken
+        ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/50'
+        : 'bg-orange-500/20 text-orange-300 border-orange-500/50',
+      detail: `敌人将造成 ${dmgDesc}伤害${weakNote}，并附加 ${debuffDesc}。`,
       timing: '建议：可用「净化」类技能清除异常，或叠加护盾硬吃。',
     }
   }
@@ -202,7 +219,7 @@ function describeEnemyIntent(intent: EnemyIntent, stunned: boolean, weakenTurns:
       title: `敌方意图 · 蓄力重击`,
       category: '高危攻击',
       categoryCls: 'bg-rose-500/25 text-rose-200 border-rose-500/60',
-      detail: `敌人正在蓄力，回合结束后将砸下 ${actualVal} 点高额重击${weakNote}！`,
+      detail: `敌人正在蓄力，回合结束后将砸下 ${dmgDesc}高额重击${weakNote}！`,
       timing: '建议：优先使用眩晕、虚弱、反制或高额护盾化解。',
     }
   }
@@ -210,10 +227,10 @@ function describeEnemyIntent(intent: EnemyIntent, stunned: boolean, weakenTurns:
     id: 'enemy-intent',
     side: 'right',
     icon: '⚔',
-    title: `敌方意图 · 直接攻击`,
+    title: hits > 1 ? `敌方意图 · 连击攻势` : `敌方意图 · 直接攻击`,
     category: '敌方意图',
     categoryCls: 'bg-rose-500/20 text-rose-300 border-rose-500/50',
-    detail: `敌方回合将对你发起 ${actualVal} 点直接攻击${weakNote}。`,
+    detail: `敌方回合将对你发起 ${dmgDesc}直接攻击${weakNote}。`,
     timing: '护盾可优先抵挡此伤害。',
   }
 }
@@ -223,6 +240,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
     const wrapRef = useRef<HTMLDivElement | null>(null)
     const canvasRef = useRef<HTMLCanvasElement | null>(null)
     const fxEngineRef = useRef<PixelFxEngine>(new PixelFxEngine())
+    const composableFxRef = useRef<ComposableVfxEngine>(new ComposableVfxEngine())
     const popupsRef = useRef<FloatingText[]>([])
     const tintRef = useRef<ActiveTint | null>(null)
     const sigilsRef = useRef<ActiveSigil[]>([])
@@ -258,6 +276,14 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
     stateRef.current = props
 
     const [activeBadge, setActiveBadge] = useState<BadgeDetail | null>(null)
+
+    // 预热 Boss 重击四层特效，并在卸载时释放 Web Worker
+    useEffect(() => {
+      composableFxRef.current.prebakeBossHeavies()
+      return () => {
+        composableFxRef.current.dispose()
+      }
+    }, [])
 
     // 切关时自动关闭状态弹窗，且重置敌人崩解状态
     useEffect(() => {
@@ -384,10 +410,14 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
     }
 
     useImperativeHandle(ref, () => ({
+      prebakeCardFx(card) {
+        composableFxRef.current.prebakeCard(card)
+      },
       playSkillFx(vfxId, target, palette, onImpact, vfxScript, opts) {
         const accent = palette?.[2] ?? palette?.[1] ?? '#fde047'
         const castStyle = opts?.castStyle ?? (target === 'self' ? 'buff' : 'attack')
         const silentPose = Boolean(opts?.silentPose)
+        const sourceCard = opts?.card
 
         const launchFx = () => {
           const { heroX, enemyX, groundY } = getCoords()
@@ -423,27 +453,38 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
             })
           }
 
-          // 2. 主 pixelfx 特效
-          fxEngineRef.current.spawn(
-            vfxId,
-            { heroX, enemyX, groundY },
-            { target, direction: 'player_to_enemy' },
-            palette,
-            () => {
-              if (target === 'enemy') {
-                const live = getCoords()
-                enemyFlashRef.current = 10
-                enemyRecoilRef.current = 8
-                shakeRef.current = Math.max(shakeRef.current, 6)
-                hitStopRef.current = 3
-                if (enemyAnimRef.current.pose !== 'defeat') {
-                  enemyAnimRef.current = { pose: 'hurt', timer: 16, maxTimer: 16, dissolve: 0 }
-                }
-                emitSparks(live.enemyX, live.groundY - 12, 12, accent, 'hit')
+          let usedDspAudio = false
+          const handleImpact = () => {
+            if (target === 'enemy') {
+              const live = getCoords()
+              enemyFlashRef.current = 10
+              enemyRecoilRef.current = 8
+              shakeRef.current = Math.max(shakeRef.current, sourceCard && sourceCard.ap_cost >= 3 ? 8 : 6)
+              hitStopRef.current = sourceCard && sourceCard.ap_cost >= 3 ? 4 : 3
+              if (enemyAnimRef.current.pose !== 'defeat') {
+                enemyAnimRef.current = { pose: 'hurt', timer: 16, maxTimer: 16, dissolve: 0 }
               }
-              onImpact?.()
-            },
-          )
+              emitSparks(live.enemyX, live.groundY - 12, 12, accent, 'hit')
+            }
+            onImpact?.({ usedDspAudio })
+          }
+
+          // 2. 混合双引擎主特效：优先播放预烘焙的四层动态像素特效与程序化 DSP 音轨，未命中缓存则无缝回退 pixelfx
+          const composableRes =
+            sourceCard && !silentPose
+              ? composableFxRef.current.playCard(sourceCard, handleImpact)
+              : { played: false, audioPlayed: false }
+          usedDspAudio = composableRes.audioPlayed
+
+          if (!composableRes.played) {
+            fxEngineRef.current.spawn(
+              vfxId,
+              { heroX, enemyX, groundY },
+              { target, direction: 'player_to_enemy' },
+              palette,
+              handleImpact,
+            )
+          }
 
           // 3. 可选副特效连招叠加
           if (vfxScript?.secondary_vfx && vfxScript.secondary_vfx !== vfxId) {
@@ -491,7 +532,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
         enemyRecoilRef.current = 4
         emitSparks(initCoords.enemyX, initCoords.groundY - 13, 10, coreColor, 'gather')
 
-        const triggerHeroImpact = (heavy = false) => {
+        const triggerHeroImpact = (heavy = false, usedDspAudio = false) => {
           const live = getCoords()
           heroFlashRef.current = 10
           heroLungeRef.current = heavy ? -9 : -6
@@ -504,7 +545,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           hitStopRef.current = heavy ? 4 : 3
           shakeRef.current = Math.max(shakeRef.current, heavy ? 9 : 6)
           emitSparks(live.heroX, live.groundY - 12, heavy ? 16 : 11, coreColor, 'hit')
-          onImpact?.()
+          onImpact?.({ usedDspAudio })
         }
 
         scheduleTimer(() => {
@@ -560,6 +601,17 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           }
 
           if (intentKind === 'heavy') {
+            // 第 4/5 层精英与终极 Boss 重击优先使用四层次元斩/黑洞演出与 DSP 打击音轨，未命中自动回退 pixelfx
+            let bossDspAudio = false
+            const bossRes =
+              spriteKind === 'twins' || spriteKind === 'architect'
+                ? composableFxRef.current.playBossHeavy(spriteKind, () =>
+                    triggerHeroImpact(true, bossDspAudio),
+                  )
+                : { played: false, audioPlayed: false }
+            bossDspAudio = bossRes.audioPlayed
+            if (bossRes.played) return
+
             const heavyId =
               spriteKind === 'architect'
                 ? 'lightning/lightning-strike'
@@ -636,7 +688,10 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           })
         }
 
-        // 3. 中央精准锚定 pixelfx 双层大爆发粒子
+        // 3. 中央精准锚定 pixelfx 双层大爆发粒子；高分/3AP 卡叠加四层 shock_rings + cross_flare
+        if (card.ap_cost >= 3 || card.power_score >= 88) {
+          composableFxRef.current.playForgeBurst(card)
+        }
         fxEngineRef.current.spawn(
           'explosions/plasma-explosion',
           { heroX, enemyX, groundY },
@@ -693,6 +748,7 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
         }
         setForgedShowcase(null)
         fxEngineRef.current.clear()
+        composableFxRef.current.clear()
         sigilsRef.current = []
         sparksRef.current = []
         forgeBurstRef.current = null
@@ -1268,8 +1324,9 @@ export const BattleCanvas = forwardRef<BattleCanvasHandle, BattleCanvasProps>(
           if (b.life <= 0) forgeBurstRef.current = null
         }
 
-        // 5. pixelfx 实时锚定叠加渲染
+        // 5. 混合双引擎实时锚定渲染（pixelfx 兜底层 + anormal-vfx-pix 四层动态像素特效层）
         fxEngineRef.current.updateAndDraw(ctx, frozen ? 0 : dt, w, h, { heroX, enemyX, groundY })
+        composableFxRef.current.updateAndDraw(ctx, frozen ? 0 : dt, { heroX, enemyX, groundY })
 
         // 6. 全屏瞬间氛围滤镜（AIGC 演出层）
         if (tintRef.current) {

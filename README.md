@@ -47,3 +47,4 @@ python scripts/build_release.py
 
 ## 开源致谢
 - 部分像素粒子特效基于 MIT 开源项目 [patch-gg/pixelfx](https://github.com/patch-gg/pixelfx) 进行动态调色与舞台编排。
+- 四层正交动态像素特效与 3 层程序化 DSP 物理打击音效引擎基于 MIT 开源项目 [AlanUncommon/anormal-vfx-pix](https://github.com/AlanUncommon/anormal-vfx-pix) 进行 Web Worker 异步预烘焙、词元动态拼装与 WebAudio 混音整合。

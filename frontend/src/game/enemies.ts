@@ -1,4 +1,49 @@
-import type { EnemyTemplate } from '../types/game'
+import type { EnemyIntent, EnemyTemplate } from '../types/game'
+
+interface IntentSpec {
+  kind: EnemyIntent['kind']
+  damage: number
+  hits?: number
+  shield?: number
+  debuff?: 'burn' | 'weaken'
+  debuffValue?: number
+  debuffTurns?: number
+  prefix?: string
+}
+
+/**
+ * 由结构化技能数据统一生成预告标签，确保 UI 预告、点击详情与实际战斗结算 100% 同源。
+ */
+function makeIntent(spec: IntentSpec): EnemyIntent {
+  const hits = spec.hits ?? 1
+  const totalDamage = spec.damage * hits
+  const dmgText = hits > 1 ? `${spec.damage}×${hits}` : `${spec.damage}`
+  let label = ''
+
+  if (spec.kind === 'defend') {
+    const sh = spec.shield ?? 0
+    label = spec.damage > 0 ? `🛡 ${sh} / ⚔ ${dmgText}` : `🛡 ${sh}`
+  } else if (spec.kind === 'debuff') {
+    const debuffLabel = spec.debuff === 'weaken' ? '🥀 虚弱' : '🔥 灼烧'
+    label = `${debuffLabel} / ⚔ ${dmgText}`
+  } else if (spec.kind === 'heavy') {
+    label = `${spec.prefix ?? '💥'} ${dmgText}`
+  } else {
+    label = `⚔ ${dmgText}`
+  }
+
+  return {
+    kind: spec.kind,
+    value: totalDamage > 0 ? totalDamage : (spec.shield ?? 0),
+    damage: spec.damage,
+    hits,
+    shield: spec.shield,
+    debuff: spec.debuff,
+    debuffValue: spec.debuffValue,
+    debuffTurns: spec.debuffTurns,
+    label,
+  }
+}
 
 export const ENEMY_FLOORS: EnemyTemplate[] = [
   {
@@ -9,9 +54,9 @@ export const ENEMY_FLOORS: EnemyTemplate[] = [
     maxHp: 46,
     spriteKind: 'sentinel',
     pattern: [
-      { kind: 'attack', value: 8, label: '⚔ 8' },
-      { kind: 'defend', value: 6, label: '🛡 6 / ⚔ 5' },
-      { kind: 'attack', value: 11, label: '⚔ 11' },
+      makeIntent({ kind: 'attack', damage: 8 }),
+      makeIntent({ kind: 'defend', shield: 6, damage: 5 }),
+      makeIntent({ kind: 'attack', damage: 11 }),
     ],
   },
   {
@@ -22,9 +67,9 @@ export const ENEMY_FLOORS: EnemyTemplate[] = [
     maxHp: 64,
     spriteKind: 'golem',
     pattern: [
-      { kind: 'defend', value: 10, label: '🛡 10 / ⚔ 6' },
-      { kind: 'attack', value: 11, label: '⚔ 11' },
-      { kind: 'heavy', value: 15, label: '💥 15' },
+      makeIntent({ kind: 'defend', shield: 10, damage: 6 }),
+      makeIntent({ kind: 'attack', damage: 11 }),
+      makeIntent({ kind: 'heavy', damage: 15, prefix: '💥' }),
     ],
   },
   {
@@ -35,9 +80,9 @@ export const ENEMY_FLOORS: EnemyTemplate[] = [
     maxHp: 82,
     spriteKind: 'furnace',
     pattern: [
-      { kind: 'debuff', value: 7, label: '🔥 灼烧 / ⚔ 7' },
-      { kind: 'heavy', value: 18, label: '⚡蓄力 18' },
-      { kind: 'attack', value: 10, label: '⚔ 10' },
+      makeIntent({ kind: 'debuff', damage: 7, debuff: 'burn', debuffValue: 2, debuffTurns: 2 }),
+      makeIntent({ kind: 'heavy', damage: 18, prefix: '⚡蓄力' }),
+      makeIntent({ kind: 'attack', damage: 10 }),
     ],
   },
   {
@@ -48,9 +93,9 @@ export const ENEMY_FLOORS: EnemyTemplate[] = [
     maxHp: 102,
     spriteKind: 'twins',
     pattern: [
-      { kind: 'attack', value: 12, label: '⚔ 6×2' },
-      { kind: 'debuff', value: 9, label: '🧪 虚弱 / ⚔ 9' },
-      { kind: 'heavy', value: 19, label: '💥 19' },
+      makeIntent({ kind: 'attack', damage: 6, hits: 2 }),
+      makeIntent({ kind: 'debuff', damage: 9, debuff: 'weaken', debuffTurns: 2 }),
+      makeIntent({ kind: 'heavy', damage: 19, prefix: '💥' }),
     ],
   },
   {
@@ -61,9 +106,9 @@ export const ENEMY_FLOORS: EnemyTemplate[] = [
     maxHp: 132,
     spriteKind: 'architect',
     pattern: [
-      { kind: 'attack', value: 13, label: '⚔ 13' },
-      { kind: 'defend', value: 12, label: '🛡 12 / ⚔ 10' },
-      { kind: 'heavy', value: 22, label: '🌀 重构 22' },
+      makeIntent({ kind: 'attack', damage: 13 }),
+      makeIntent({ kind: 'defend', shield: 12, damage: 10 }),
+      makeIntent({ kind: 'heavy', damage: 22, prefix: '🌀 重构' }),
     ],
   },
 ]

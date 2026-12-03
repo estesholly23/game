@@ -27,6 +27,17 @@ const BGM_ARP_HZ: Array<number | null> = [
   null, 440.0, null, 554.37, null, 440.0, null, null,
 ]
 
+export interface DspPcmClip {
+  wetL: Float32Array
+  wetR: Float32Array
+  sampleRate: number
+  durationSec: number
+  buffer?: AudioBuffer
+}
+
+const BGM_BASE_GAIN = 0.24
+const BGM_DUCK_GAIN = 0.13
+
 class SfxManager {
   private ctx: AudioContext | null = null
   private muted = false
@@ -35,6 +46,11 @@ class SfxManager {
   private bgmStep = 0
   private bgmMaster: GainNode | null = null
   private bgmFilter: BiquadFilterNode | null = null
+  private bgmDuckTimer: number | null = null
+  private bgmDuckUntil = 0
+  private dspMaster: GainNode | null = null
+  private dspCompressor: DynamicsCompressorNode | null = null
+  private activeDspSources = new Set<AudioBufferSourceNode>()
   private visibilityBound = false
 
   constructor() {
@@ -65,6 +81,7 @@ class SfxManager {
     }
     if (this.muted) {
       this.stopBgmLoop()
+      this.stopActiveDsp()
     } else if (this.bgmEnabled) {
       this.startBgmLoop()
     }
@@ -112,13 +129,126 @@ class SfxManager {
     filter.Q.value = 0.8
 
     const master = ctx.createGain()
-    master.gain.value = 0.24
+    master.gain.value = BGM_BASE_GAIN
     filter.connect(master)
     master.connect(ctx.destination)
 
     this.bgmFilter = filter
     this.bgmMaster = master
     return master
+  }
+
+  private ensureDspBus(ctx: AudioContext): GainNode {
+    if (this.dspMaster && this.dspCompressor) return this.dspMaster
+    const master = ctx.createGain()
+    master.gain.value = 0.54
+
+    const comp = ctx.createDynamicsCompressor()
+    comp.threshold.value = -6
+    comp.knee.value = 12
+    comp.ratio.value = 4
+    comp.attack.value = 0.003
+    comp.release.value = 0.12
+
+    master.connect(comp)
+    comp.connect(ctx.destination)
+    this.dspMaster = master
+    this.dspCompressor = comp
+    return master
+  }
+
+  private stopActiveDsp(): void {
+    for (const src of this.activeDspSources) {
+      try {
+        src.stop()
+      } catch {
+        // ignore already stopped source
+      }
+      try {
+        src.disconnect()
+      } catch {
+        // ignore
+      }
+    }
+    this.activeDspSources.clear()
+  }
+
+  private duckBgmFor(ctx: AudioContext, durationSec: number): void {
+    if (!this.bgmMaster || this.muted || !this.bgmEnabled) return
+    const now = ctx.currentTime
+    const holdSec = Math.min(1.8, Math.max(0.25, durationSec * 0.85))
+    const targetUntil = now + holdSec
+    this.bgmDuckUntil = Math.max(this.bgmDuckUntil, targetUntil)
+
+    const g = this.bgmMaster.gain
+    g.cancelScheduledValues(now)
+    g.setValueAtTime(g.value, now)
+    g.linearRampToValueAtTime(BGM_DUCK_GAIN, now + 0.03)
+
+    if (this.bgmDuckTimer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(this.bgmDuckTimer)
+    }
+    if (typeof window !== 'undefined') {
+      const waitMs = Math.max(60, Math.round((this.bgmDuckUntil - now) * 1000))
+      this.bgmDuckTimer = window.setTimeout(() => {
+        this.bgmDuckTimer = null
+        if (!this.bgmMaster || !this.ctx) return
+        const t = this.ctx.currentTime
+        this.bgmMaster.gain.cancelScheduledValues(t)
+        this.bgmMaster.gain.setValueAtTime(this.bgmMaster.gain.value, t)
+        this.bgmMaster.gain.linearRampToValueAtTime(BGM_BASE_GAIN, t + 0.22)
+      }, waitMs)
+    }
+  }
+
+  /**
+   * 播放 Worker 预烘焙的程序化 DSP 立体声音轨（支持 AudioContext 懒解码、防削波压限与轻柔 BGM 避让）。
+   * 返回 true 表示 DSP 音轨已接管播放；静音或未解锁无法创建缓冲时返回 false。
+   */
+  playDspClip(pcm: DspPcmClip | undefined, gainScale = 1): boolean {
+    if (!pcm || this.muted) return false
+    const ctx = this.getContext()
+    if (!ctx) return false
+    const len = Math.min(pcm.wetL.length, pcm.wetR.length)
+    if (len <= 0) return false
+
+    try {
+      if (!pcm.buffer || pcm.buffer.length !== len || pcm.buffer.sampleRate !== pcm.sampleRate) {
+        const audioBuf = ctx.createBuffer(2, len, pcm.sampleRate || 44100)
+        audioBuf.getChannelData(0).set(pcm.wetL.subarray(0, len))
+        audioBuf.getChannelData(1).set(pcm.wetR.subarray(0, len))
+        pcm.buffer = audioBuf
+      }
+
+      const bus = this.ensureDspBus(ctx)
+      const src = ctx.createBufferSource()
+      src.buffer = pcm.buffer
+
+      const gain = ctx.createGain()
+      gain.gain.value = Math.max(0.05, Math.min(1.25, gainScale))
+
+      src.connect(gain)
+      gain.connect(bus)
+
+      this.activeDspSources.add(src)
+      src.onended = () => {
+        this.activeDspSources.delete(src)
+        try {
+          src.disconnect()
+          gain.disconnect()
+        } catch {
+          // ignore
+        }
+      }
+
+      if (gainScale >= 0.55) {
+        this.duckBgmFor(ctx, pcm.durationSec || pcm.buffer.duration)
+      }
+      src.start(ctx.currentTime)
+      return true
+    } catch {
+      return false
+    }
   }
 
   private playBgmNote(

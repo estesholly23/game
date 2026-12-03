@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { BookOpen, Sparkles, X } from 'lucide-react'
+import { BookOpen, Sparkles, Trash2, X } from 'lucide-react'
 import { formatEffectShort } from '../game/combat'
 import type { SynthesizedCard, TokenItem } from '../types/game'
 
@@ -9,6 +9,7 @@ interface SkillCodexPanelProps {
   codex: SynthesizedCard[]
   handTokens: TokenItem[]
   onQuickFill: (tokenA: string, tokenB: string) => void
+  onDeleteCard?: (cardId: string) => void
 }
 
 const CATEGORIES = [
@@ -82,7 +83,12 @@ export function SkillCodexPanel(props: SkillCodexPanelProps) {
           <span className="text-xs font-mono font-bold text-amber-300">
             技能库 ({props.codex.length})
           </span>
-          <span className="text-[10px] font-mono text-slate-400">永久解锁 · 按威力降序</span>
+          <span className="px-1.5 py-0.2 rounded bg-slate-900 border border-slate-700 text-[10px] font-mono text-amber-300/90">
+            离线 {sourceCounts.offline}/190
+          </span>
+          <span className="px-1.5 py-0.2 rounded bg-sky-950/60 border border-sky-500/40 text-[10px] font-mono text-sky-300">
+            AI {sourceCounts.llm}
+          </span>
         </div>
         <button
           type="button"
@@ -158,13 +164,15 @@ export function SkillCodexPanel(props: SkillCodexPanelProps) {
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-              {filtered.map((card) => {
+              {filtered.map((card, idx) => {
                 const [tokA, tokB] = card.source_tokens
                 const canFill = Boolean(tokA && tokB && handNames.has(tokA) && handNames.has(tokB))
                 const isAi = card.engine_mode === 'llm'
+                const stableKey = `${card.id || idx}_${[...card.source_tokens].sort().join('|')}_${card.engine_mode}_${card.ap_cost}`
                 return (
                   <div
-                    key={card.name}
+                    key={stableKey}
+                    data-codex-card={stableKey}
                     className={`rounded border p-2 flex flex-col justify-between gap-1.5 transition ${
                       isAi
                         ? 'bg-indigo-950/40 border-cyan-500/45 hover:border-cyan-400'
@@ -218,16 +226,28 @@ export function SkillCodexPanel(props: SkillCodexPanelProps) {
                       >
                         {card.ai_rationale ? `✦ ${card.ai_rationale}` : card.flavor}
                       </span>
-                      {canFill && (
-                        <button
-                          type="button"
-                          onClick={() => props.onQuickFill(tokA, tokB)}
-                          className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 flex items-center gap-0.5 cursor-pointer shrink-0"
-                        >
-                          <Sparkles className="w-2.5 h-2.5" />
-                          填入
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {canFill && (
+                          <button
+                            type="button"
+                            onClick={() => props.onQuickFill(tokA, tokB)}
+                            className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500 text-slate-950 hover:bg-amber-400 flex items-center gap-0.5 cursor-pointer"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            填入
+                          </button>
+                        )}
+                        {props.onDeleteCard && (
+                          <button
+                            type="button"
+                            title="移出技能库"
+                            onClick={() => props.onDeleteCard?.(card.id)}
+                            className="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )

@@ -13,7 +13,7 @@ FRONTEND_DIST = FRONTEND_DIR / "dist"
 BUILD_WORK_DIR = ROOT_DIR / "build_pyinstaller"
 SUBMISSION_DIR = ROOT_DIR / "submission"
 RELEASE_NAME = "TokenAlchemist_Win"
-RELEASE_VERSION = "v1.1"
+RELEASE_VERSION = "v1.2"
 RELEASE_DIR = SUBMISSION_DIR / RELEASE_NAME
 ZIP_PATH = SUBMISSION_DIR / f"{RELEASE_NAME}_{RELEASE_VERSION}.zip"
 
@@ -34,19 +34,22 @@ README_TEXT = f"""============================================================
 
 【三、双引擎与核心玩法说明】
 1. 离线规则引擎（默认开箱即玩）：
-   - 内置 19 个原创基础词元与 88 组精调炼金配方（涵盖 1AP 轻卡 / 2AP 主力 / 3AP 大招梯度），零联网依赖，完整畅玩全部 5 层地牢、敌人动态流派自适应、过关破局推荐、中央像素炼金法阵特效与 8-bit 复古 BGM。
+   - 内置 19 个原创基础词元与 114 组精调炼金配方（涵盖 1AP 轻卡 / 2AP 主力 / 3AP 大招梯度与多套刀剑绝技/破局异常流），零联网依赖，完整畅玩全部 5 层地牢、敌人动态流派自适应、过关破局推荐、四层可组合动态像素特效、程序化 DSP 物理打击音效与 8-bit 复古 BGM。
    - 每回合拥有 3 点 AP、3 次炼金机会与 1 次免费换牌，鼓励构筑 1AP + 2AP 协同连招。
 2. 真 AI 自由编排模式（可选）：
    - 点击游戏右上角「API」，填入你自己的 OpenAI 兼容接口地址、API Key 与模型名（支持 DeepSeek / 通义千问 / 智谱等），点击「测试连接」并保存。
    - 本发行包不含任何硬编码密钥；你填写的 API Key 仅保存在你自己浏览器的 localStorage 中，不会上传第三方。
+   - AI 引擎会自动感知词元战术定位与敌方当前抗性，避免破局词元退化为纯直伤。
 
 【四、存档、音效与清理】
 - 游戏顶栏支持独立开关「全部静音」与「8-bit BGM 背景音乐」。
+- 技能库支持无限量按（配方、来源、AP 档位）自由收集，并支持手牌同槽一键「覆盖(旧分)」与单卡移出。
 - 你在本机合成解锁的技能图谱会自动保存在同级目录的 data/codex.json 中；如需重置图谱，删除 data/codex.json 后重启游戏即可。
 
 【五、原创与开源致谢】
-- 游戏核心玩法、88 组炼金配方、像素角色/Boss 精灵与 WebAudio 复古音效/BGM 均为原创开发。
+- 游戏核心玩法、114 组炼金配方、像素角色/Boss 精灵与 WebAudio 复古音效/BGM 均为原创开发。
 - 部分像素粒子特效基于 MIT 开源项目 patch-gg/pixelfx 进行二次调色与编排。
+- 四层正交动态像素特效（含 5 套刀剑绝技）与 3 层程序化 DSP 物理打击音效引擎基于 MIT 开源项目 AlanUncommon/anormal-vfx-pix 整合开发。
 """
 
 LAN_BAT_TEXT = """@echo off
@@ -141,6 +144,9 @@ def build_exe() -> None:
 
     (RELEASE_DIR / "运行说明.txt").write_text(README_TEXT, encoding="utf-8")
     (RELEASE_DIR / "局域网联机启动.bat").write_text(LAN_BAT_TEXT, encoding="utf-8")
+    guide_file = ROOT_DIR / "新手指导说明书.md"
+    if guide_file.is_file():
+        shutil.copy2(guide_file, RELEASE_DIR / "新手指导说明书.md")
 
 
 def create_zip() -> None:

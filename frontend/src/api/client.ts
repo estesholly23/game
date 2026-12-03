@@ -92,6 +92,24 @@ export async function fetchCodex(): Promise<SynthesizedCard[]> {
   return res.json()
 }
 
+export async function saveCodexCard(card: SynthesizedCard): Promise<SynthesizedCard[]> {
+  const res = await fetch('/api/codex', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(card),
+  })
+  if (!res.ok) throw new Error('覆盖技能库失败')
+  return res.json()
+}
+
+export async function deleteCodexCardApi(cardId: string): Promise<SynthesizedCard[]> {
+  const res = await fetch(`/api/codex/${encodeURIComponent(cardId)}`, {
+    method: 'DELETE',
+  })
+  if (!res.ok) throw new Error('移出技能库失败')
+  return res.json()
+}
+
 export async function testLlmApi(cfg: LlmConfig): Promise<TestLlmResponse> {
   const res = await fetch('/api/llm/test', {
     method: 'POST',

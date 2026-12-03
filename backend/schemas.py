@@ -141,3 +141,4 @@ class RecommendResponse(BaseModel):
     candidates: list[TokenItem]
     recommended_id: str
     reason: str
+    recipe_hints: dict[str, str] = Field(default_factory=dict)

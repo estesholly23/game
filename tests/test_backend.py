@@ -292,6 +292,177 @@ class TokenAlchemistBackendTests(unittest.TestCase):
         self.assertGreaterEqual(counts[2], 40)
         self.assertGreaterEqual(counts[3], 16)
 
+    def test_control_resist_copy_matches_stun_immunity_rule(self) -> None:
+        profile = {
+            "style_counts": {"burst": 1, "dot": 0, "defense": 0, "control": 6, "sustain": 0},
+            "element_counts": {"冰": 4},
+            "cards_played": 7,
+            "custom_synths": 0,
+            "avg_ap_spent": 2.0,
+        }
+        resp = self.client.post("/api/adapt", json={"player_profile": profile, "floor": 3})
+        self.assertEqual(resp.status_code, 200)
+        adapt = resp.json()["adaptations"][0]
+        self.assertEqual(adapt["stat_type"], "control_resist")
+        self.assertIn("免疫眩晕", adapt["label"])
+        self.assertNotIn("减益抗性", adapt["label"])
+
+    def test_codex_keeps_first_card_when_replace_existing_false(self) -> None:
+        from schemas import SynthesizedCard
+
+        first = SynthesizedCard(
+            id="card_keep_first",
+            name="初版雷风",
+            flavor="首次收录",
+            source_tokens=["风", "雷"],
+            effects=[AtomicEffect(type="damage", value=12, target="enemy")],
+            ap_cost=1,
+            power_score=84,
+            balance_note="估值 84 · 平衡为 1AP",
+            vfx_id="lightning/lightning-strike",
+            palette=["#1e1b4b", "#4338ca", "#facc15", "#fef9c3"],
+            style_tags=["burst"],
+            engine_mode="llm",
+        )
+        same_score_variant = first.model_copy(
+            update={"id": "card_same_score", "name": "同分变体雷风", "power_score": 84}
+        )
+        higher_score_variant = first.model_copy(
+            update={"id": "card_higher_score", "name": "高分变体雷风", "power_score": 92}
+        )
+        # 清空可能残留的同槽记录后首次写入
+        codex_store.upsert_codex_card(first, replace_existing=True)
+        # replace_existing=False 时，同分和高分均保留首次收录，不静默覆盖
+        res_same = codex_store.upsert_codex_card(same_score_variant, replace_existing=False)
+        self.assertTrue(any(c.id == "card_keep_first" for c in res_same))
+        self.assertFalse(any(c.id == "card_same_score" for c in res_same))
+
+        res_high = codex_store.upsert_codex_card(higher_score_variant, replace_existing=False)
+        self.assertTrue(any(c.id == "card_keep_first" for c in res_high))
+        self.assertFalse(any(c.id == "card_higher_score" for c in res_high))
+
+        # 显式确认替换 replace_existing=True 才允许覆盖
+        res_confirmed = codex_store.upsert_codex_card(same_score_variant, replace_existing=True)
+        self.assertTrue(any(c.id == "card_same_score" for c in res_confirmed))
+        self.assertFalse(any(c.id == "card_keep_first" for c in res_confirmed))
+
+    def test_recommend_returns_real_craftable_recipe_hints(self) -> None:
+        profile = {
+            "style_counts": {"burst": 6, "dot": 0, "defense": 0, "control": 0, "sustain": 0},
+            "element_counts": {"火": 4},
+            "cards_played": 6,
+            "custom_synths": 0,
+            "avg_ap_spent": 2.0,
+        }
+        next_adapt = self.client.post(
+            "/api/adapt", json={"player_profile": profile, "floor": 2}
+        ).json()["adaptations"]
+        self.assertTrue(any(a["stat_type"] == "burst_resist" for a in next_adapt))
+
+        rec = self.client.post(
+            "/api/recommend",
+            json={
+                "player_profile": profile,
+                "owned_ids": ["vortex", "fire", "ice", "thunder", "wind", "time", "dew"],
+                "adaptations": next_adapt,
+            },
+        ).json()
+        self.assertIn("recipe_hints", rec)
+        for cand in rec["candidates"]:
+            hint = rec["recipe_hints"].get(cand["id"], "")
+            self.assertTrue(hint.startswith("+") and "→" in hint and "AP)" in hint, f"Bad hint: {hint}")
+            # 抽取出 partner 名并真正调一次离线合成确认完全一致
+            partner = hint.split("→", 1)[0].strip().lstrip("+").strip()
+            synth = self.client.post(
+                "/api/synthesize",
+                json={"token_a": cand["name"], "token_b": partner, "floor": 2},
+            ).json()
+            self.assertIn(synth["name"], hint)
+            self.assertIn(f"({synth['ap_cost']}AP)", hint)
+
+    def test_load_persisted_codex_auto_deduplicates_dirty_file(self) -> None:
+        import json
+
+        dirty_card = {
+            "id": "card_dup_1",
+            "name": "甘露折射",
+            "flavor": "重复测试",
+            "source_tokens": ["甘露", "折射"],
+            "effects": [{"type": "heal", "value": 9, "turns": 0, "hits": 1, "target": "self"}],
+            "ap_cost": 2,
+            "power_score": 70,
+            "balance_note": "估值 70 · 平衡为 2AP",
+            "vfx_id": "holy/divine-shield",
+            "palette": ["#000", "#111", "#222", "#fff"],
+            "style_tags": ["sustain"],
+            "engine_mode": "llm",
+        }
+        # 写入 3 条同槽重复记录（含颠倒顺序和空格）+ 1 条同名的 3AP 合法共存卡
+        dirty_list = [
+            dirty_card,
+            {**dirty_card, "id": "card_dup_2", "source_tokens": ["折射", "甘露"]},
+            {**dirty_card, "id": "card_dup_3", "source_tokens": [" 甘露 ", "折射"]},
+            {**dirty_card, "id": "card_dup_4", "ap_cost": 3, "name": "甘露折射"},
+        ]
+        codex_store.CODEX_FILE.write_text(
+            json.dumps(dirty_list, ensure_ascii=False), encoding="utf-8"
+        )
+        loaded = codex_store.load_persisted_codex()
+        self.assertEqual(len(loaded), 2)
+        self.assertEqual([c.id for c in loaded], ["card_dup_1", "card_dup_4"])
+
+    def test_codex_no_60_card_limit(self) -> None:
+        from schemas import SynthesizedCard
+
+        for idx in range(65):
+            card = SynthesizedCard(
+                id=f"card_ai_{idx}",
+                name=f"测试AI技{idx}",
+                flavor="无上限测试",
+                source_tokens=[f"词A{idx}", f"词B{idx}"],
+                effects=[AtomicEffect(type="damage", value=10, target="enemy")],
+                ap_cost=2,
+                power_score=75 + (idx % 15),
+                balance_note="估值 80 · 平衡为 2AP",
+                vfx_id="fire/fireball",
+                palette=["#000", "#111", "#222", "#fff"],
+                style_tags=["burst"],
+                engine_mode="llm",
+            )
+            codex_store.upsert_codex_card(card, replace_existing=False)
+
+        loaded = codex_store.load_persisted_codex()
+        ai_loaded = [c for c in loaded if c.id.startswith("card_ai_")]
+        self.assertEqual(len(ai_loaded), 65)
+        self.assertGreaterEqual(len(loaded), 65)
+
+    def test_enforce_token_archetype_floor_and_expanded_presets(self) -> None:
+        from schemas import EnemyAdaptation
+        from synth_engine import ALLOWED_VFX_IDS, PRESET_RECIPES, enforce_token_archetype_floor
+
+        # 1. 生锈 + 风 若 AI 返回纯直伤，底线修正应自动补入 poison（且降低过高直伤）
+        pure_dmg = [AtomicEffect(type="damage", value=18, target="enemy")]
+        patched = enforce_token_archetype_floor("生锈", "风", pure_dmg, adaptations=[], target_ap=2)
+        self.assertTrue(any(e.type == "poison" for e in patched))
+
+        # 2. 敌方具持续异常抗性时，生锈兜底应转为 weaken 削弱
+        dot_adapt = [EnemyAdaptation(id="dot_resist", stat_type="dot_resist", value=0.35, label="毒火免疫", badge="🛡抗异常 -35%", description="异常伤害减免")]
+        patched_weaken = enforce_token_archetype_floor("生锈", "火", pure_dmg, adaptations=dot_adapt, target_ap=2)
+        self.assertTrue(any(e.type == "weaken" for e in patched_weaken))
+
+        # 3. 甘露若 AI 已包含 heal，应 100% 尊重原效果不强改
+        already_heal = [AtomicEffect(type="heal", value=12, target="self")]
+        untouched = enforce_token_archetype_floor("甘露", "火", already_heal, adaptations=[], target_ap=2)
+        self.assertEqual(len(untouched), 1)
+        self.assertEqual(untouched[0].type, "heal")
+        self.assertEqual(untouched[0].value, 12)
+
+        # 4. 离线精调配方总数 >= 112 且 vfx_id 全部在白名单内
+        self.assertGreaterEqual(len(PRESET_RECIPES), 112)
+        for pair_key, recipe in PRESET_RECIPES.items():
+            self.assertEqual(len(pair_key), 2)
+            self.assertIn(recipe["vfx_id"], ALLOWED_VFX_IDS)
+
 
 if __name__ == "__main__":
     unittest.main()
